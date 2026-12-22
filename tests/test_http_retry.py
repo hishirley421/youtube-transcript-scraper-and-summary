@@ -1,8 +1,10 @@
 """统一退避重试的回归测试。
 
-要点：该重试的重试（网络异常 / 429 / 5xx），不该重试的立刻返回（401/404 之类
-客户端错误重试多少次都是同样的结果，只会白等）。
+要点：该重试的重试（网络异常 / 429 / 5xx），不该重试的立刻返回（401/404 与编程异常）。
 """
+from email.utils import formatdate
+import time
+
 from _bootstrap import check
 
 import http_utils
@@ -46,6 +48,17 @@ def test_respects_retry_after():
     http_utils.get("https://example.com")
     check(calls["slept"] == [30.0], "429 带 Retry-After 时听服务端的", calls["slept"])
 
+    calls = _patch([FakeResp(429, {"Retry-After": "9999"}), FakeResp(200)])
+    http_utils.get("https://example.com")
+    check(len(calls["slept"]) == 1 and calls["slept"][0] <= http_utils.MAX_RETRY_AFTER,
+          "超大 Retry-After 受上限保护（不无限挂起）", calls["slept"])
+
+    future_http_date = formatdate(time.time() + 12, usegmt=True)
+    calls = _patch([FakeResp(429, {"Retry-After": future_http_date}), FakeResp(200)])
+    http_utils.get("https://example.com")
+    check(len(calls["slept"]) == 1 and 5.0 <= calls["slept"][0] <= 20.0,
+          "支持 RFC HTTP-date 格式的 Retry-After", calls["slept"])
+
 
 def test_no_retry_on_client_error():
     for code in (400, 401, 404):
@@ -53,6 +66,17 @@ def test_no_retry_on_client_error():
         resp = http_utils.get("https://example.com")
         check(resp.status_code == code and calls["n"] == 1,
               f"{code} 立即返回、不浪费时间重试", calls["n"])
+
+
+def test_no_retry_on_programming_error():
+    calls = _patch([ValueError("invalid url"), FakeResp(200)])
+    try:
+        http_utils.get("not-a-url")
+        raised = False
+    except ValueError:
+        raised = True
+    check(raised and calls["n"] == 1,
+          "编程错误（如 ValueError/TypeError）不重试，第 1 次立即抛出", calls["n"])
 
 
 def test_retries_on_network_exception():
@@ -72,12 +96,13 @@ def test_retries_on_network_exception():
 
 def main():
     print("── HTTP 退避重试 ──")
-    import requests as _real                      # noqa: F401
+    import requests as _real  # noqa: F401
     orig_request, orig_sleep = http_utils.requests.request, http_utils.time.sleep
     try:
         test_retries_on_transient()
         test_respects_retry_after()
         test_no_retry_on_client_error()
+        test_no_retry_on_programming_error()
         test_retries_on_network_exception()
     finally:
         http_utils.requests.request, http_utils.time.sleep = orig_request, orig_sleep

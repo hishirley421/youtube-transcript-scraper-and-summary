@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""模式 B（对话体逐字稿）全量静态体检器：共有壳结构、空行状态机、说话人标签、加粗、数字体例、零 AI 味、术语表、⚠️ 对等性与工作稿等价核验。
+"""模式 B（对话体逐字稿）全量静态体检器：共有壳顺序、空行状态机、标题禁加粗、说话人标签、数字体例（千分位与 en-dash '–' 区间）、零 AI 味、术语表、⚠️ 对等性与工作稿等价核验。
 
 Usage:
-    python3 check_mode_b.py <成品.md> [--working-draft <带时间戳工作稿.md>]
-                            [--transcript <transcript.json>] [--pure-text] [--json]
+    python3 -B check_mode_b.py <成品.md> [--working-draft <带时间戳工作稿.md>]
+                               [--transcript <transcript.json>] [--pure-text] [--json]
 """
 from __future__ import annotations
 
@@ -17,26 +17,29 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
+from split_and_stitch import strip_timestamps
+
 Status = Literal["PASS", "WARN", "FAIL"]
 
-BYLINE_1_PREFIX = "👩 编译"
-BYLINE_2_PREFIX = "🧑‍🎨 排版"
 SENTENCE_END_RE = re.compile(r"[。！？]+")
-
-TS_LINE_ONLY = re.compile(r"(?m)^[ \t]*\[\d{1,3}:[0-5]\d\][ \t]*\n")
-TS_LINE_START = re.compile(r"(?m)^[ \t]*\[\d{1,3}:[0-5]\d\][ \t]*")
-TS_INLINE_ASCII = re.compile(
-    r"([A-Za-z0-9])[ \t]*\[\d{1,3}:[0-5]\d\][ \t]*([A-Za-z0-9])"
-)
-TS_INLINE_ANY = re.compile(r"[ \t]*\[\d{1,3}:[0-5]\d\][ \t]*")
-
 TIMESTAMP_BRACKET_RE = re.compile(r"\[\d{1,3}:[0-5]\d(?::[0-5]\d)?\]")
 STAGE_DIR_RE = re.compile(
     r"\[(?:笑|大笑|笑声|掌声|鼓掌|叹气|沉默|停顿|laughter|applause)\]",
     re.IGNORECASE,
 )
-UNCOMMAD_INT_RE = re.compile(r"(?<![\d.,A-Za-z_/-])([1-9]\d{3,})(?![\d.,A-Za-z_])")
-BAD_RANGE_DASH_RE = re.compile(r"\d+(?:\.\d+)?%?\s*(?:——|—|–|~|～)\s*\d+(?:\.\d+)?%?")
+URL_RE = re.compile(r"https?://\S+")
+ISO_DATE_RE = re.compile(r"(?<!\d)\d{4}-\d{2}-\d{2}(?!\d)")
+ISO_YM_RE = re.compile(r"(?<!\d)(?:19|20)\d{2}-(?:0[1-9]|1[0-2])(?!\d)")
+FENCED_CODE_RE = re.compile(r"```.*?```", re.DOTALL)
+INLINE_CODE_RE = re.compile(r"`[^`\n]+`")
+
+UNCOMMAD_INT_RE = re.compile(r"(?<![\d.,A-Za-z_/-])([1-9]\d{3,})(?![\d,A-Za-z_])")
+# 规范统一使用 en-dash '–' 表示数字区间；排除标识符边界以免误杀 Qwen2.5-72B / H100-80GB 等专名
+BAD_RANGE_DASH_RE = re.compile(
+    r"(?<![A-Za-z0-9_.-])(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?%?"
+    r"\s*(?:——|—|-|~|～)\s*"
+    r"(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?%?(?![A-Za-z0-9_.-])"
+)
 PERCENT_CJK_RE = re.compile(r"百分之[一二三四五六七八九十百千万点零两]+")
 
 TIER1_BANNED_19 = [
@@ -53,6 +56,11 @@ BANNED_GLOSSARY = [
 ]
 
 BUSHI_ERSHI_RE = re.compile(r"(?<!是)不是[^。！？\n]{1,60}?而是")
+
+_MODEL_OR_ID_PREFIX_RE = re.compile(
+    r"(?:第|编号|页码|ID[:：]?|#|(?:GPT|Claude|RTX|NVL|GB|CUDA|Llama|Qwen|DeepSeek|Gemini)[-_\s]?)\s*$",
+    re.IGNORECASE,
+)
 
 
 @dataclass
@@ -98,22 +106,37 @@ class Chapter:
 
 
 def strip_timestamps_for_diff(text: str) -> list[str]:
-    s = text.replace("\r\n", "\n")
-    s = TS_LINE_ONLY.sub("", s)
-    s = TS_LINE_START.sub("", s)
-    s = TS_INLINE_ASCII.sub(r"\1 \2", s)
-    s = TS_INLINE_ANY.sub("", s)
-    return [re.sub(r"[ \t]+", " ", line).strip() for line in s.splitlines()]
+    return strip_timestamps(text).splitlines()
 
 
 def normalize_lines_for_diff(text: str) -> list[str]:
     s = text.replace("\r\n", "\n")
-    return [re.sub(r"[ \t]+", " ", line).strip() for line in s.splitlines()]
+    out_lines = []
+    for ln in s.splitlines():
+        m = re.match(r"^([ \t]*)(.*)$", ln)
+        indent = m.group(1) if m else ""
+        rest = re.sub(r"[ \t]+", " ", m.group(2)).rstrip() if m else ""
+        out_lines.append((indent + rest) if rest else "")
+    while out_lines and out_lines[0] == "":
+        out_lines.pop(0)
+    while out_lines and out_lines[-1] == "":
+        out_lines.pop()
+    return out_lines
 
 
 def is_speaker_tag(line: str) -> bool:
     s = line.strip()
-    return bool(re.match(r"^(?:🎙️|👱‍♂️|👩|👤)\s+\S+", s))
+    return bool(re.match(r"^(?:🎙️?|👱‍♂️|👱|👩|👤)\s+\S+", s))
+
+
+def _mask_non_prose(text: str) -> str:
+    """屏蔽代码块、行内代码、URL 与 ISO 日期/年月，避免数字体例正则误报。"""
+    s = FENCED_CODE_RE.sub(" ", text)
+    s = INLINE_CODE_RE.sub(" ", s)
+    s = URL_RE.sub(" ", s)
+    s = ISO_DATE_RE.sub(" ", s)
+    s = ISO_YM_RE.sub(" ", s)
+    return s
 
 
 def parse_document(raw_text: str) -> dict:
@@ -171,16 +194,6 @@ def parse_document(raw_text: str) -> dict:
             pending_blanks = 0
             i += 1
             continue
-        if stripped.startswith(BYLINE_1_PREFIX):
-            blocks.append(Block("BYLINE_1", [line], i + 1, i + 1, pending_blanks))
-            pending_blanks = 0
-            i += 1
-            continue
-        if stripped.startswith(BYLINE_2_PREFIX):
-            blocks.append(Block("BYLINE_2", [line], i + 1, i + 1, pending_blanks))
-            pending_blanks = 0
-            i += 1
-            continue
         if is_speaker_tag(line):
             blocks.append(Block("SPEAKER_TAG", [line], i + 1, i + 1, pending_blanks))
             pending_blanks = 0
@@ -213,12 +226,7 @@ def parse_document(raw_text: str) -> dict:
         i += 1
         while i < n and raw_lines[i].strip() != "":
             nxt = raw_lines[i]
-            nxt_s = nxt.strip()
-            if (
-                re.match(r"^#{1,6}(?:\s|$)", nxt)
-                or nxt_s.startswith((BYLINE_1_PREFIX, BYLINE_2_PREFIX))
-                or is_speaker_tag(nxt)
-            ):
+            if re.match(r"^#{1,6}(?:\s|$)", nxt) or is_speaker_tag(nxt):
                 break
             p_lines.append(nxt)
             i += 1
@@ -226,12 +234,13 @@ def parse_document(raw_text: str) -> dict:
         blocks.append(Block(kind, p_lines, start + 1, i, pending_blanks))
         pending_blanks = 0
 
+    # 支持多行换行的文末 ⚠️ 说明块
     endnote_blocks: list[Block] = []
     if blocks:
         tail_idx = len(blocks)
         while tail_idx > 0:
             blk = blocks[tail_idx - 1]
-            if blk.kind == "SPEECH_PARA" and all(re.match(r"^(?:-\s*)?⚠️", ln.strip()) for ln in blk.lines):
+            if blk.kind == "SPEECH_PARA" and re.match(r"^(?:-\s*)?⚠️", blk.lines[0].strip()):
                 tail_idx -= 1
             else:
                 break
@@ -244,6 +253,7 @@ def parse_document(raw_text: str) -> dict:
     editor_notes: list[Block] = []
     key_points: list[Block] = []
     guest_bios: list[Block] = []
+    section_order: list[str] = []
     section = "PRE_KP"
     cur_ch: Chapter | None = None
     top_title = None
@@ -255,9 +265,11 @@ def parse_document(raw_text: str) -> dict:
         if blk.kind == "OTHER_H1":
             h_text = re.sub(r"^#+\s*", "", blk.lines[0]).strip()
             if h_text == "核心看点" and cur_ch is None:
+                section_order.append("KP")
                 section = "KP"
                 continue
             if h_text == "嘉宾背景" and cur_ch is None:
+                section_order.append("BIO")
                 section = "BIO"
                 continue
             section = "CH"
@@ -291,6 +303,7 @@ def parse_document(raw_text: str) -> dict:
         "editor_notes": editor_notes,
         "key_points": key_points,
         "guest_bios": guest_bios,
+        "section_order": section_order,
         "chapters": chapters,
     }
 
@@ -310,16 +323,18 @@ def check_mode_b(
     if re.search(r"(?m)^\s*---\s*$", norm):
         err_shell.append("检测到禁用的 '---' 分割线或 YAML Frontmatter")
     if re.search(r"(?m)^#{2,6}\s+", norm):
-        err_shell.append("检测到禁用的 H2-H6 子标题（全篇只用单级 '#'）")
+        err_shell.append("检测到禁用的 H2–H6 子标题（全篇只用单级 '#'）")
     if re.search(r"\[\[[^\[\]\n]+\]\]", norm):
         err_shell.append("检测到 Obsidian 双链 [[ ]]")
     if re.search(r"(?m)^(?:#\s+|\*\*)?(?:写在最后|本文来源|交接文档)", norm):
         err_shell.append("检测到已取消的 '写在最后/本文来源/交接文档' 区块")
-    if pure_text and re.search(r"(?:🖼️|🎞️|📊|!\[[^\]]*\]\([^)]+\)|品牌图)", norm):
+    if pure_text and re.search(r"(?:🖼️|🎞️|📊|!\[[^\]]*\]\([^)]+\))", norm):
         err_shell.append("纯文字模式下检测到图片占位符或 Markdown 图片")
 
     if not doc["top_title"]:
         err_shell.append("缺少文首一级主标题 '# <中文标题>'")
+    if doc["section_order"] != ["KP", "BIO"]:
+        err_shell.append(f"共有壳导读区块顺序应为 '# 核心看点' → '# 嘉宾背景'，实际为 {doc['section_order']}")
     if len(doc["epigraphs"]) != 1:
         err_shell.append(f"开头题记 blockquote 应恰好 1 处，实际 {len(doc['epigraphs'])} 处")
     if len(doc["editor_notes"]) != 2:
@@ -329,14 +344,14 @@ def check_mode_b(
         if ed_sents > 5:
             err_shell.append(f"编者按总句数应 ≤5 句，实际 {ed_sents} 句")
     if not (5 <= len(doc["key_points"]) <= 8):
-        err_shell.append(f"'# 核心看点' 条目数应在 5-8 条之间，实际 {len(doc['key_points'])} 条")
+        err_shell.append(f"'# 核心看点' 条目数应在 5–8 条之间，实际 {len(doc['key_points'])} 条")
     if len(doc["guest_bios"]) != 1 or not doc["guest_bios"][0].text.strip().startswith("> 💡 "):
         err_shell.append("'# 嘉宾背景' 应包含 1 个 '> 💡 姓名｜...' callout 块")
     if not (1 <= len(doc["chapters"]) <= 11):
-        err_shell.append(f"正文章节 H1 数量应为 1-11 章，实际 {len(doc['chapters'])} 章")
+        err_shell.append(f"正文章节 H1 数量应为 1–11 章，实际 {len(doc['chapters'])} 章")
 
     results.append(CheckResult(
-        "MB.1", "共有壳与禁用结构检查",
+        "MB.1", "共有壳顺序与禁用结构检查",
         "FAIL" if err_shell else "PASS",
         f"共有壳完整（{len(doc['chapters'])} 章）" if not err_shell else f"发现 {len(err_shell)} 处结构问题",
         err_shell,
@@ -344,97 +359,113 @@ def check_mode_b(
 
     err_fmt: list[str] = []
     if TIMESTAMP_BRACKET_RE.search(norm):
-        err_fmt.append("发布版正文中仍残留 [MM:SS] 时间戳")
+        err_fmt.append("发布版正文中仍残留 [MM:SS] / [H:MM:SS] 时间戳")
     if STAGE_DIR_RE.search(norm):
         err_fmt.append("发布版正文中残留 [笑]/[掌声] 舞台指示")
     if doc["max_blanks"] >= 3:
         err_fmt.append(f"连续空行最多允许 2 行，实际出现 {doc['max_blanks']} 行")
 
     blocks = doc["blocks"]
+    for blk in blocks:
+        if blk.kind in ("TOP_H1", "OTHER_H1") and "**" in blk.lines[0]:
+            err_fmt.append(f"第 {blk.start_line} 行：一级标题内不得嵌套 '**加粗**'")
+
     for idx in range(1, len(blocks)):
         pk, ck = blocks[idx - 1].kind, blocks[idx].kind
         gap = blocks[idx].blank_before
-        if pk == "BYLINE_1" and ck == "BYLINE_2" and gap != 0:
-            err_fmt.append(f"第 {blocks[idx].start_line} 行：两行署名之间不应有空行")
-        elif pk == "OTHER_H1" and gap != 2:
+        if pk == "OTHER_H1" and gap != 2:
             err_fmt.append(f"第 {blocks[idx].start_line} 行：一级标题 '#' 之下必须空 2 行（实际空 {gap} 行）")
         elif ck == "SPEAKER_TAG" and gap != 2:
             err_fmt.append(f"第 {blocks[idx].start_line} 行：说话人标签之前必须空 2 行（实际空 {gap} 行）")
         elif pk == "SPEAKER_TAG" and ck == "SPEECH_PARA" and gap != 1:
             err_fmt.append(f"第 {blocks[idx].start_line} 行：说话人标签与发言之间必须空 1 行（实际空 {gap} 行）")
 
-    host_tags = [b for ch in doc["chapters"] for b in ch.blocks if b.kind == "SPEAKER_TAG" and b.text.startswith("🎙️")]
+    host_tags = [b for ch in doc["chapters"] for b in ch.blocks if b.kind == "SPEAKER_TAG" and b.text.startswith("🎙")]
     if host_tags:
         first_host = host_tags[0].text.strip()
-        if not re.match(r"^🎙️ 主持人（.+）$", first_host):
-            err_fmt.append(f"主持人首次标签应为 '🎙️ 主持人（全名）'，实际为 {first_host!r}")
+        if not re.match(r"^🎙️?\s+主持人(?:（.+）)?$", first_host):
+            err_fmt.append(f"主持人首次标签应为 '🎙️ 主持人（全名）' 或多主持 '🎙️ 主持人'，实际为 {first_host!r}")
         for ht in host_tags[1:]:
-            if ht.text.strip() != "🎙️ 主持人":
+            if not re.match(r"^🎙️?\s+主持人$", ht.text.strip()):
                 err_fmt.append(f"第 {ht.start_line} 行：主持人非首次标签应写 '🎙️ 主持人'")
 
     results.append(CheckResult(
-        "MB.2", "去时间戳、空行状态机与说话人标签",
+        "MB.2", "去时间戳、空行状态机、标题禁加粗与说话人标签",
         "FAIL" if err_fmt else "PASS",
-        "空行规则、说话人标签与零时间戳全部合规" if not err_fmt else f"发现 {len(err_fmt)} 处排版/标签问题",
+        "空行规则、标题、说话人标签与零时间戳全部合规" if not err_fmt else f"发现 {len(err_fmt)} 处排版/标签问题",
         err_fmt[:20],
     ))
 
     err_tone: list[str] = []
+    prose = _mask_non_prose(norm)
     for term in TIER1_BANNED_19:
-        if term in norm:
+        if term in prose:
             err_tone.append(f"包含禁用 AI 腔/错别词：{term!r}")
     for term, hint in BANNED_GLOSSARY:
-        if term in norm:
+        if term in prose:
             err_tone.append(f"违反 glossary.md：{term!r}（{hint}）")
-    if len(BUSHI_ERSHI_RE.findall(norm)) > 3:
+    if len(BUSHI_ERSHI_RE.findall(prose)) > 3:
         err_tone.append("全篇 '不是…而是…' 超过 3 处上限")
-    for m in BAD_RANGE_DASH_RE.finditer(norm):
-        err_tone.append(f"数字区间使用了非半角连字符 '-'：{m.group(0)!r}")
-    if PERCENT_CJK_RE.search(norm):
+    for m in BAD_RANGE_DASH_RE.finditer(prose):
+        err_tone.append(f"数字区间应统一使用 en-dash '–'（检测到 {m.group(0)!r}）")
+    if PERCENT_CJK_RE.search(prose):
         err_tone.append("百分比使用了汉字 '百分之...'，应使用阿拉伯数字 + '%'")
 
-    for m in UNCOMMAD_INT_RE.finditer(norm):
+    for m in UNCOMMAD_INT_RE.finditer(prose):
         val = int(m.group(1))
-        pre = norm[max(0, m.start() - 15) : m.start()]
-        post = norm[m.end() : min(len(norm), m.end() + 10)]
-        if 1800 <= val <= 2099 and (re.match(r"\s*(?:年|年代)", post) or re.search(r"(?:公元|在|自|到|至|截至)\s*$", pre)):
+        pre = prose[max(0, m.start() - 20): m.start()]
+        post = prose[m.end(): min(len(prose), m.end() + 12)]
+        if 1800 <= val <= 2099 and (
+            re.match(r"(?:\s*(?:年|年代|–\s*\d{4})|\.\d{1,2}(?!\d))", post)
+            or re.search(r"(?:公元|在|自|从|到|至|截至|\d{4}\s*–)\s*$", pre)
+        ):
             continue
-        if re.search(r"(?:第|编号|页码|ID[:：]?|#|[A-Za-z]+[-_\s]?)\s*$", pre):
+        if _MODEL_OR_ID_PREFIX_RE.search(pre):
             continue
         err_tone.append(f"≥1,000 的数字未加千分位逗号：{m.group(1)!r}")
 
     body_text = "\n".join(b.text for b in doc["blocks"])
     n_body_warn = body_text.count("⚠️")
-    n_end_warn = sum(1 for b in doc["endnotes"] for ln in b.lines if "⚠️" in ln)
+    n_end_warn = sum(b.text.count("⚠️") for b in doc["endnotes"])
     if n_body_warn != n_end_warn:
         err_tone.append(f"正文 ⚠️ 数量（{n_body_warn}）与文末说明 ⚠️ 数量（{n_end_warn}）不一一对应")
 
     results.append(CheckResult(
-        "MB.3", "零 AI 腔、数字千分位、术语表与 ⚠️ 对等性",
+        "MB.3", "零 AI 腔、数字千分位、en-dash 区间、术语表与 ⚠️ 对等性",
         "FAIL" if err_tone else "PASS",
-        "零 AI 腔、术语表、千分位与 ⚠️ 1:1 对等全部通过" if not err_tone else f"发现 {len(err_tone)} 处语言/术语/数字违规",
+        "零 AI 腔、术语表、千分位、en-dash 区间与 ⚠️ 1:1 对等全部通过" if not err_tone else f"发现 {len(err_tone)} 处语言/术语/数字违规",
         err_tone[:20],
     ))
 
     if working_draft is not None:
         err_wd: list[str] = []
+        warn_wd: list[str] = []
         if not working_draft.is_file():
             err_wd.append(f"找不到带时间戳工作稿：{working_draft}")
         else:
             repo_root = Path(__file__).resolve().parent
             edit_script = repo_root / "check_transcript_edit.py"
             cmd = [sys.executable, "-B", str(edit_script), str(working_draft), "--json"]
-            if transcript_path and transcript_path.is_file():
-                cmd.extend(["--transcript", str(transcript_path)])
+            if transcript_path is not None:
+                if not transcript_path.is_file():
+                    err_wd.append(f"找不到指定的原始字幕文件：{transcript_path}")
+                else:
+                    cmd.extend(["--transcript", str(transcript_path)])
             proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
             if proc.returncode != 0:
                 err_wd.append(f"check_transcript_edit.py 返回非零退出码 ({proc.returncode})")
             try:
                 payload = json.loads(proc.stdout)
                 if payload.get("timestamps", 0) <= 0:
-                    err_wd.append("工作稿中未检测到 [MM:SS] 时间戳")
+                    err_wd.append("工作稿中未检测到时间戳")
                 if payload.get("reversals"):
                     err_wd.append(f"工作稿存在 {len(payload['reversals'])} 处时间戳逆序")
+                gaps = payload.get("gaps") or []
+                if gaps:
+                    hedged = sum(1 for g in gaps if g.get("hedge"))
+                    warn_wd.append(
+                        f"工作稿含 {len(gaps)} 处 ≥2 分钟删除区间（其中 {hedged} 处含让步语），请确认均已逐条认领理由"
+                    )
             except Exception as exc:
                 err_wd.append(f"解析 check_transcript_edit.py JSON 失败：{exc}")
 
@@ -444,11 +475,16 @@ def check_mode_b(
                 diff = list(difflib.unified_diff(w_lines, f_lines, lineterm="", n=1))
                 err_wd.append(f"工作稿剥离时间戳后与发布版存在差异：{diff[:10]}")
 
+        status: Status = "FAIL" if err_wd else ("WARN" if warn_wd else "PASS")
+        msg = (
+            f"发现 {len(err_wd)} 处工作稿校验问题" if err_wd
+            else (warn_wd[0] if warn_wd else "工作稿时间轴单调递增且剥离时间戳后与成品逐行零差异")
+        )
         results.append(CheckResult(
             "MB.4", "工作稿时间轴机检与剥离时间戳等价性",
-            "FAIL" if err_wd else "PASS",
-            "工作稿时间轴单调递增且剥离时间戳后与成品逐行零差异" if not err_wd else f"发现 {len(err_wd)} 处工作稿校验问题",
-            err_wd,
+            status,
+            msg,
+            err_wd + warn_wd,
         ))
 
     return results
@@ -482,7 +518,7 @@ def main(argv: list[str] | None = None) -> int:
         }, ensure_ascii=False, indent=2))
     else:
         for r in results:
-            icon = "✅" if r.status == "PASS" else "❌"
+            icon = "✅" if r.status == "PASS" else ("⚠️" if r.status == "WARN" else "❌")
             print(f"{icon} [{r.check_id}] {r.name}：{r.message}")
             for d in r.details:
                 print(f"   - {d}")

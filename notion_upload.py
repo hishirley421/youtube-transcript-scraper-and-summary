@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """
-将 Blog Markdown 文件上传到 Notion Resources Library 数据库。
+将 Markdown 成稿幂等上传至目标 Notion 数据库（自动查重、原子替换旧页、托管本地图片）。
+
 Usage:
-    python3 notion_upload.py <markdown_file_path> <youtube_url>
+    python3 -B notion_upload.py <markdown_file_path> <youtube_url>
         [--category AI] [--status "To Do"] [--description "30秒速览"]
 """
 from __future__ import annotations
@@ -14,10 +15,11 @@ import sys
 
 try:
     from dotenv import load_dotenv
-except ModuleNotFoundError:
-    if os.environ.get("_YT2BLOG_REEXEC") != "1" and os.path.exists("/usr/bin/python3"):
-        os.environ["_YT2BLOG_REEXEC"] = "1"
-        os.execv("/usr/bin/python3", ["/usr/bin/python3", *sys.argv])
+except ModuleNotFoundError as exc:
+    print(
+        f"[ERROR] 缺少运行依赖：{exc.name}。请先激活虚拟环境并执行 `pip install -r requirements.txt`。",
+        file=sys.stderr,
+    )
     raise
 
 import http_utils
@@ -26,12 +28,10 @@ load_dotenv()
 
 NOTION_API_KEY = os.environ.get("NOTION_API_KEY", "")
 NOTION_VERSION = "2022-06-28"
-# 文件上传（File Upload API）与引用 file_upload 的块，2022-06-28 那版根本没有，
-# 必须用新版本号。只在这三处请求上用它，数据库查重 / 建页仍走旧版本——
-# 2025-09-03 起 database 改成了 data source 语义，全局升版会连带打断查重。
+# File Upload API 与 file_upload image block 需要 2026-03-11；数据库查重/建页保持 2022-06-28
 NOTION_UPLOAD_VERSION = "2026-03-11"
 FILE_UPLOAD_MAX_BYTES = 20 * 1024 * 1024      # 单文件上限 20 MB
-DATABASE_ID    = os.environ.get("NOTION_DATABASE_ID", "")
+DATABASE_ID = os.environ.get("NOTION_DATABASE_ID", "")
 
 NOTION_TYPE_NAME = "🎬 YouTube"
 VALID_CATEGORIES = ("AI", "Finance", "Personal", "Entertainment")
@@ -43,37 +43,60 @@ _CATEGORY_MAP = {c.lower(): c for c in VALID_CATEGORIES}
 _STATUS_MAP = {s.lower(): s for s in VALID_STATUSES}
 
 HEADERS = {
-    "Authorization":  f"Bearer {NOTION_API_KEY}",
-    "Content-Type":   "application/json",
+    "Authorization": f"Bearer {NOTION_API_KEY}",
+    "Content-Type": "application/json",
     "Notion-Version": NOTION_VERSION,
 }
 
 UPLOAD_HEADERS = {
-    "Authorization":  f"Bearer {NOTION_API_KEY}",
-    "Content-Type":   "application/json",
+    "Authorization": f"Bearer {NOTION_API_KEY}",
+    "Content-Type": "application/json",
     "Notion-Version": NOTION_UPLOAD_VERSION,
 }
+
+
+def _headers() -> dict:
+    return {
+        "Authorization": f"Bearer {NOTION_API_KEY}",
+        "Content-Type": "application/json",
+        "Notion-Version": NOTION_VERSION,
+    }
+
+
+def _upload_headers() -> dict:
+    return {
+        "Authorization": f"Bearer {NOTION_API_KEY}",
+        "Content-Type": "application/json",
+        "Notion-Version": NOTION_UPLOAD_VERSION,
+    }
+
+
+def extract_youtube_id(url: str) -> str | None:
+    m = re.search(
+        r"(?:youtu\.be/|[?&]v=|/embed/|/shorts/|/v/|/live/)([a-zA-Z0-9_-]{11})(?=[&#/?\s]|$)",
+        (url or "").strip(),
+    )
+    return m.group(1) if m else None
 
 
 # ───────────────────────────────────────────
 # Markdown → Notion Blocks 转换
 # ───────────────────────────────────────────
 
-# Notion 单个 rich_text 的 content 上限 2000 字符（超了直接 400）
 TEXT_LIMIT = 2000
 
-# 行内语法：反引号最先，避免代码里的 * 被当成加粗；双链先于普通链接
+# 行内语法：反引号最先；双链先于普通链接；链接 URL 支持单层平衡括号（如 Wikipedia）
 INLINE_RE = re.compile(
     r"(?P<code>`[^`\n]+`)"
     r"|(?P<bold>\*\*.+?\*\*)"
     r"|(?P<wiki>\[\[[^\[\]\n]+\]\])"
-    r"|(?P<link>\[[^\[\]\n]+\]\([^()\s]+\))"
+    r"|(?P<link>\[[^\[\]\n]+\]\((?:[^()\s]+|\([^()\s]*\))+\))"
 )
 
 
 def _text_items(content: str, *, bold: bool = False, code: bool = False,
                 link: str | None = None) -> list:
-    """生成一个或多个 rich_text 项，超过 2000 字符按上限切分"""
+    """生成一个或多个 rich_text 项，超过 2000 字符按上限切分。"""
     items = []
     chunks = [content[i: i + TEXT_LIMIT]
               for i in range(0, len(content), TEXT_LIMIT)] or [content]
@@ -93,11 +116,7 @@ def _text_items(content: str, *, bold: bool = False, code: bool = False,
 
 
 def rich_text(text: str) -> list:
-    """把行内 Markdown 转成 Notion rich_text。
-
-    支持：**加粗**、`行内代码`、[文字](链接)、[[双链]]（Obsidian 专用语法，
-    上传 Notion 时剥掉方括号只留词条本身，否则页面上会出现 [[…]] 噪音）。
-    """
+    """把行内 Markdown 转成 Notion rich_text（非法/相对链接安全降级为纯文本）。"""
     parts: list = []
     pos = 0
     for m in INLINE_RE.finditer(text):
@@ -110,12 +129,16 @@ def rich_text(text: str) -> list:
         elif kind == "bold":
             parts += _text_items(raw[2:-2], bold=True)
         elif kind == "wiki":
-            # [[词条]] / [[词条|显示文字]] → 只保留人读的那部分
             inner = raw[2:-2]
             parts += _text_items(inner.split("|")[-1].strip())
         elif kind == "link":
-            label, url = re.match(r"\[([^\]]+)\]\(([^)]+)\)", raw).groups()
-            parts += _text_items(label, link=url)
+            lm = re.match(r"\[([^\]]+)\]\((.+)\)", raw)
+            if lm:
+                label, url = lm.groups()
+                if url.startswith(("http://", "https://", "mailto:")):
+                    parts += _text_items(label, link=url)
+                else:
+                    parts += _text_items(label)
         pos = m.end()
     if pos < len(text):
         parts += _text_items(text[pos:])
@@ -123,7 +146,6 @@ def rich_text(text: str) -> list:
 
 
 def heading_block(level: int, text: str) -> dict:
-    # Notion API 仅支持 heading_1 / heading_2 / heading_3，更深层级统一降级为 heading_3
     clamped = min(max(level, 1), 3)
     key = f"heading_{clamped}"
     return {"object": "block", "type": key, key: {"rich_text": rich_text(text)}}
@@ -135,13 +157,10 @@ def image_block(url: str) -> dict:
 
 
 def uploaded_image_block(file_upload_id: str) -> dict:
-    """引用已上传到 Notion 的文件。图由 Notion 自己托管，不需要图床。"""
     return {"object": "block", "type": "image",
             "image": {"type": "file_upload", "file_upload": {"id": file_upload_id}}}
 
 
-# 解析阶段先占位、不联网：本地图片的上传统一放到 resolve_local_images() 里做，
-# 这样 parse_markdown() 保持纯函数，测试不用起网络。
 LOCAL_IMAGE_TYPE = "_local_image"
 
 
@@ -156,7 +175,6 @@ def is_local_image(block: dict) -> bool:
             and block.get("image", {}).get("type") == LOCAL_IMAGE_TYPE)
 
 
-# Notion code block 只认固定的语言枚举，不在表里的一律降级为 plain text
 CODE_LANGUAGES = {
     "python", "javascript", "typescript", "bash", "shell", "json", "yaml",
     "markdown", "html", "css", "sql", "java", "go", "rust", "c", "c++", "diff",
@@ -184,7 +202,6 @@ def bullet_block(text: str) -> dict:
 
 
 def numbered_block(text: str) -> dict:
-    # Notion 按相邻的 numbered_list_item 自动编号，源文件里写的 1. 2. 数字不传上去
     return {"object": "block", "type": "numbered_list_item",
             "numbered_list_item": {"rich_text": rich_text(text)}}
 
@@ -198,19 +215,38 @@ def quote_block(text: str) -> dict:
             "quote": {"rich_text": rich_text(text)}}
 
 
-# skill 里规定的三种减负装置 / 增补装置，用 Notion callout 承载才有视觉层级：
-#   📍 路线条（illustrated_deepdive「本文路线」）
-#   💡 说人话保底句
-#   🔍 名词解释灰框（reader_facing_review 的编者增补，必须与嘉宾原话区分开）
 CALLOUT_ICONS = ("📍", "💡", "🔍")
 
 
-def table_block(rows: list, has_column_header: bool = True) -> dict:
-    """Markdown 表格 → Notion table 块。
+def _split_table_cells(cur: str) -> list[str]:
+    """按表格列分隔符 '|' 切分单元格，但跳过 [[词条|显示]] 双链内部的竖线。"""
+    cells: list[str] = []
+    buf: list[str] = []
+    wiki_depth = 0
+    idx = 0
+    n = len(cur)
+    while idx < n:
+        if cur[idx:idx + 2] == "[[":
+            wiki_depth += 1
+            buf.append("[[")
+            idx += 2
+            continue
+        if cur[idx:idx + 2] == "]]" and wiki_depth > 0:
+            wiki_depth -= 1
+            buf.append("]]")
+            idx += 2
+            continue
+        if cur[idx] == "|" and wiki_depth == 0:
+            cells.append("".join(buf).strip())
+            buf = []
+        else:
+            buf.append(cur[idx])
+        idx += 1
+    cells.append("".join(buf).strip())
+    return cells
 
-    rows 是二维字符串数组（已剔除 |---|---| 分隔行）。Notion 要求每行单元格数
-    与 table_width 一致，短行补空、长行截断，否则整块会被 API 拒掉。
-    """
+
+def table_block(rows: list, has_column_header: bool = True) -> dict:
     width = max(len(r) for r in rows)
     children = []
     for r in rows:
@@ -232,11 +268,11 @@ def table_block(rows: list, has_column_header: bool = True) -> dict:
 
 
 def _split_callout(line: str) -> tuple:
-    """行首是 callout emoji（允许写成 `> 📍 …` 的灰框形式）则返回 (icon, 正文)。"""
+    """行首是 callout emoji（允许 `> 📍 …` 写法）则返回 (icon, 正文)。"""
     body = re.sub(r"^>\s*", "", line)
     for icon in CALLOUT_ICONS:
         if body.startswith(icon):
-            return icon, body[len(icon):].lstrip("️").lstrip()
+            return icon, body[len(icon):].lstrip("\ufe0f").lstrip()
     return None, line
 
 
@@ -248,49 +284,42 @@ def callout_block(text: str, icon: str) -> dict:
 
 
 def parse_markdown(content: str) -> tuple[str, list]:
-    """返回 (页面标题, notion_blocks列表)"""
+    """返回 (页面标题, notion_blocks列表)。"""
     blocks: list[dict] = []
     title = "YouTube 视频解读"
     lines = content.split("\n")
     i = 0
 
-    # ── 跳过 YAML Frontmatter ──
     if len(lines) > 0 and lines[0].strip() == "---":
         i = 1
         while i < len(lines) and lines[i].strip() != "---":
             i += 1
-        i += 1  # 略过闭合的 ---
+        i += 1
 
     while i < len(lines):
         raw = lines[i]
         line = raw.strip()
 
-        # ── 空行 ──
-        # 单个空行只是分块，不产生内容；**连续 ≥2 个空行**表示作者想要一段视觉留白，
-        # 在 Notion 里落一个空段落块（Markdown 的普通空行到 Notion 是不留痕的）。
         if not line:
             blank_run = 0
             while i < len(lines) and not lines[i].strip():
                 blank_run += 1
                 i += 1
-            # 文档开头与结尾不留空块，避免首尾出现莫名其妙的空行
             if blank_run >= 2 and blocks and i < len(lines):
                 blocks.append(paragraph_block(""))
             continue
 
-        # ── Markdown 表格（连续的 | 行；分隔行 |---|---| 丢弃）──
         if line.startswith("|") and line.endswith("|"):
             rows = []
             while i < len(lines) and lines[i].strip().startswith("|"):
                 cur = lines[i].strip().strip("|")
                 if not re.fullmatch(r"[\s:\-|]+", cur):
-                    rows.append([c.strip() for c in cur.split("|")])
+                    rows.append(_split_table_cells(cur))
                 i += 1
             if rows:
                 blocks.append(table_block(rows))
             continue
 
-        # ── 围栏代码块（``` 起 ``` 止；封面 Recraft Prompt 就住在这里）──
         if line.startswith("```"):
             lang = line[3:].strip()
             body_lines = []
@@ -299,82 +328,84 @@ def parse_markdown(content: str) -> tuple[str, list]:
                 body_lines.append(lines[i])
                 i += 1
             blocks.append(code_block("\n".join(body_lines), lang))
-            i += 1          # 吃掉收尾的 ```
-            continue
-
-        # ── Callout（📍 路线条 / 💡 说人话 / 🔍 名词解释；允许 `> ` 开头的灰框写法）──
-        icon, callout_text = _split_callout(line)
-        if icon:
-            # 换行续写的部分并进同一个 callout，别被拆成孤立段落
-            while (i + 1 < len(lines)
-                   and lines[i + 1].strip()
-                   and not re.match(r"^([#>\-*•|`!]|\d+\.)", lines[i + 1].strip())
-                   and not _split_callout(lines[i + 1].strip())[0]):
-                i += 1
-                callout_text += " " + lines[i].strip()
-            blocks.append(callout_block(callout_text, icon))
             i += 1
             continue
 
-        # ── 分隔线 ──
+        icon, callout_text = _split_callout(line)
+        if icon:
+            started_with_quote = line.startswith(">")
+            callout_lines = [callout_text]
+            while i + 1 < len(lines):
+                nxt = lines[i + 1].strip()
+                if not nxt or _split_callout(nxt)[0]:
+                    break
+                if started_with_quote and nxt.startswith(">"):
+                    q_body = re.sub(r"^>\s*", "", nxt)
+                    callout_lines.append(q_body)
+                    i += 1
+                    continue
+                if re.match(r"^([#>\-*•|`!]|\d+\.)", nxt):
+                    break
+                callout_lines.append(nxt)
+                i += 1
+            blocks.append(callout_block("\n".join(callout_lines), icon))
+            i += 1
+            continue
+
         if re.match(r"^-{3,}$", line):
             blocks.append(divider_block())
 
-        # ── 图片：![alt](url)，仅 http(s) 外链能进 Notion image block ──
         elif re.fullmatch(r"!\[[^\]]*\]\([^)]+\)", line):
             alt, src = re.match(r"!\[([^\]]*)\]\(([^)]+)\)", line).groups()
             if src.startswith(("http://", "https://")):
                 blocks.append(image_block(src))
             else:
-                # 本地路径先占位，稍后由 resolve_local_images() 上传成 file_upload；
-                # 上传不成或文件不存在时再降级成一行提示文字。
                 blocks.append(local_image_placeholder(src, alt))
 
-        # ── H1 ──
         elif re.match(r"^#\s+", line):
             text = re.sub(r"^#\s+", "", line)
             if title == "YouTube 视频解读":
-                title = text          # 第一个 H1 作为页面标题
+                title = text
             blocks.append(heading_block(1, text))
 
-        # ── H2 ──
         elif re.match(r"^##\s+", line):
             blocks.append(heading_block(2, re.sub(r"^##\s+", "", line)))
 
-        # ── H3 ──
         elif re.match(r"^###\s+", line):
             blocks.append(heading_block(3, re.sub(r"^###\s+", "", line)))
 
-        # ── H4–H6（Notion 仅支持到 heading_3，统一映射为 H3 避免 400）──
         elif re.match(r"^#{4,6}\s+", line):
             blocks.append(heading_block(3, re.sub(r"^#{4,6}\s+", "", line)))
 
-        # ── 引用 ──
-        elif re.match(r"^>\s+", line):
-            blocks.append(quote_block(re.sub(r"^>\s+", "", line)))
+        elif line == ">" or re.match(r"^>\s+", line):
+            q_lines = [re.sub(r"^>\s?", "", line)]
+            while i + 1 < len(lines):
+                nxt = lines[i + 1].strip()
+                if not nxt or _split_callout(nxt)[0]:
+                    break
+                if nxt == ">" or re.match(r"^>\s+", nxt):
+                    q_lines.append(re.sub(r"^>\s?", "", nxt))
+                    i += 1
+                else:
+                    break
+            blocks.append(quote_block("\n".join(q_lines)))
 
-        # ── 无序列表 ──
         elif re.match(r"^[-*•]\s+", line):
             blocks.append(bullet_block(re.sub(r"^[-*•]\s+", "", line)))
 
-        # ── 有序列表 ──（此前误转成无序列表，编号在 Notion 里会丢）
         elif re.match(r"^\d+\.\s+", line):
             blocks.append(numbered_block(re.sub(r"^\d+\.\s+", "", line)))
 
-        # ── 普通段落（合并连续行）──
         else:
             para_lines = [line]
-            # 表格行 / 代码围栏 / 图片行不并进段落，否则会被空格粘成一坨
             while (i + 1 < len(lines)
                    and lines[i + 1].strip()
-                   and not re.match(r"^([#>\-*•|`!]|\d+\.)", lines[i + 1].strip())):
+                   and not re.match(r"^([#>\-*•|`!]|\d+\.)", lines[i + 1].strip())
+                   and not _split_callout(lines[i + 1].strip())[0]):
                 i += 1
                 para_lines.append(lines[i].strip())
-            # 2000 字符上限由 rich_text 内部按片切分，这里不再按字数切块——
-            # 按字数硬切会把 **加粗** 从中间劈开
             blocks.append(paragraph_block(" ".join(para_lines)))
 
-        # ── 从 Metadata 里提取标题（备用）──
         if title == "YouTube 视频解读":
             m = re.search(r"\*\*视频标题\*\*\s*[:：]\s*(.+)", line)
             if not m:
@@ -387,79 +418,111 @@ def parse_markdown(content: str) -> tuple[str, list]:
     return title, blocks
 
 
+def ensure_cover_image(blocks: list, youtube_url: str) -> None:
+    """若正文尚未包含该视频的 YouTube 缩略图，在顶部插入封面图（避免双封面冲突）。"""
+    vid = extract_youtube_id(youtube_url)
+    if not vid:
+        return
+    already = any(
+        b.get("type") == "image"
+        and b.get("image", {}).get("type") == "external"
+        and f"img.youtube.com/vi/{vid}/" in (b.get("image", {}).get("external", {}).get("url") or "")
+        for b in blocks
+    )
+    if not already:
+        blocks.insert(0, image_block(f"https://img.youtube.com/vi/{vid}/maxresdefault.jpg"))
+
+
 # ───────────────────────────────────────────
 # Notion API 操作
 # ───────────────────────────────────────────
 
 def find_pages_by_url(youtube_url: str) -> list:
-    """查询数据库中所有关联该 URL 的活跃页面，返回 [(page_id, title), ...]"""
-    resp = http_utils.post(
-        f"https://api.notion.com/v1/databases/{DATABASE_ID}/query",
-        headers=HEADERS,
-        json={"filter": {"property": "URL", "url": {"equals": youtube_url}}},
-        timeout=30,
+    """分页查询目标数据库中关联同一视频（归一化 video_id 或精确 URL）的活跃页面。"""
+    target_vid = extract_youtube_id(youtube_url)
+    url_filter = (
+        {"property": "URL", "url": {"contains": target_vid}}
+        if target_vid
+        else {"property": "URL", "url": {"equals": youtube_url}}
     )
-    if not resp.ok:
-        return []
-    results = resp.json().get("results", [])
     pages = []
-    for page in results:
-        pid = page["id"]
-        title_parts = page.get("properties", {}).get("Name", {}).get("title") or []
-        t = "".join(p.get("plain_text", "") for p in title_parts)
-        pages.append((pid, t))
+    cursor = None
+    while True:
+        body: dict = {"filter": url_filter, "page_size": 100}
+        if cursor:
+            body["start_cursor"] = cursor
+        resp = http_utils.post(
+            f"https://api.notion.com/v1/databases/{DATABASE_ID}/query",
+            headers=_headers(),
+            json=body,
+            timeout=30,
+        )
+        if not resp.ok:
+            raise RuntimeError(f"查询已有页面失败: {resp.status_code} {resp.text}")
+        data = resp.json()
+        for page in data.get("results", []):
+            pid = page["id"]
+            props = page.get("properties", {})
+            page_url = (props.get("URL") or {}).get("url") or ""
+            if target_vid and page_url and extract_youtube_id(page_url) != target_vid:
+                continue
+            title_parts = props.get("Name", {}).get("title") or []
+            t = "".join(p.get("plain_text", "") for p in title_parts)
+            pages.append((pid, t))
+        if data.get("has_more") and data.get("next_cursor"):
+            cursor = data["next_cursor"]
+        else:
+            break
     return pages
 
 
 def archive_page(page_id: str) -> None:
-    """将已有页面归档（软删除），为重新上传腾位"""
-    http_utils.patch(
+    """将已有页面归档（软删除）；失败时抛出 RuntimeError 不静默吞错。"""
+    resp = http_utils.patch(
         f"https://api.notion.com/v1/pages/{page_id}",
-        headers=HEADERS,
+        headers=_headers(),
         json={"archived": True},
         timeout=30,
     )
+    if not resp.ok:
+        raise RuntimeError(f"归档页面失败 ({page_id}): {resp.status_code} {resp.text}")
 
 
 def normalize_categories(raw: list[str] | str | None) -> list[str]:
-    """将 CLI / 调用方传入的 Category 规范化为数据库允许的枚举值，非法值直接报错。"""
     if raw is None:
         return [DEFAULT_CATEGORY]
     items = [raw] if isinstance(raw, str) else list(raw)
     out: list[str] = []
     seen: set[str] = set()
-    for item in items:
-        for part in str(item).split(","):
-            name = part.strip()
-            if not name:
+    for entry in items:
+        for token in str(entry).split(","):
+            t = token.strip()
+            if not t:
                 continue
-            canonical = _CATEGORY_MAP.get(name.lower())
-            if canonical is None:
-                raise ValueError(
-                    f"不支持的 Category：{name!r}，可选：{', '.join(VALID_CATEGORIES)}"
-                )
-            if canonical not in seen:
-                seen.add(canonical)
-                out.append(canonical)
+            key = t.lower()
+            if key not in _CATEGORY_MAP:
+                allowed = ", ".join(VALID_CATEGORIES)
+                raise ValueError(f"不支持的 Category：{t!r}（仅允许：{allowed}）")
+            canon = _CATEGORY_MAP[key]
+            if canon not in seen:
+                seen.add(canon)
+                out.append(canon)
     return out or [DEFAULT_CATEGORY]
 
 
 def normalize_status(raw: str | None) -> str:
-    """将 Status 规范化为数据库允许的值（默认 To Do）。"""
     if raw is None or not str(raw).strip():
         return DEFAULT_STATUS
-    name = " ".join(str(raw).strip().split())
-    canonical = _STATUS_MAP.get(name.lower())
-    if canonical is None:
-        raise ValueError(
-            f"不支持的 Status：{raw!r}，可选：{', '.join(VALID_STATUSES)}"
-        )
-    return canonical
+    key = str(raw).strip().lower()
+    if key not in _STATUS_MAP:
+        allowed = ", ".join(VALID_STATUSES)
+        raise ValueError(f"不支持的 Status：{raw!r}（仅允许：{allowed}）")
+    return _STATUS_MAP[key]
 
 
 def extract_description(content: str, limit: int = 300) -> str:
-    """从文稿开头提取题记（blockquote）作为 Notion Description 的简短速览。"""
-    lines = content.split("\n")
+    """从 Markdown 开头提取第一条非 Callout 的题记 blockquote 作为 Description。"""
+    lines = content.splitlines()
     i = 0
     if lines and lines[0].strip() == "---":
         i = 1
@@ -467,31 +530,31 @@ def extract_description(content: str, limit: int = 300) -> str:
             i += 1
         i += 1
 
-    checked = 0
-    while i < len(lines) and checked < 15:
+    seen_first_h1 = False
+    while i < len(lines):
         line = lines[i].strip()
-        i += 1
         if not line:
+            i += 1
             continue
-        if line.startswith("##"):
-            break
-        if line.startswith("# "):
-            # 跳过顶部的文章 H1，若已经进入 # 核心看点 等章节则停止
-            if checked > 0:
+        if re.match(r"^#\s+", line):
+            if seen_first_h1:
                 break
-            checked += 1
+            seen_first_h1 = True
+            i += 1
             continue
-        checked += 1
-        if line.startswith(">"):
+        if re.match(r"^#{2,6}\s+", line):
+            break
+        if re.match(r"^>\s+", line):
             icon, _ = _split_callout(line)
             if icon:
+                i += 1
                 continue
-            text = re.sub(r"^>\s*", "", line)
-            text = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", text)
-            text = text.replace("**", "").replace("`", "").strip()
-            text = re.sub(r"\s+", " ", text)
-            if text:
-                return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
+            raw_quote = re.sub(r"^>\s+", "", line).strip()
+            clean = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", raw_quote)
+            clean = re.sub(r"\[\[([^\]|]+\|)?([^\]]+)\]\]", r"\2", clean)
+            clean = clean.replace("**", "").replace("`", "").strip()
+            return clean[:limit]
+        i += 1
     return ""
 
 
@@ -503,15 +566,15 @@ def build_page_properties(
     status: str | None = None,
     description: str | None = None,
 ) -> dict:
-    """构造写入 Resources Library 的页面 properties（Created Time 由 Notion 自动维护）。"""
+    """构造写入目标 Notion 数据库的页面 properties。"""
     cats = normalize_categories(categories)
     st = normalize_status(status)
     props: dict = {
-        "Name":     {"title": [{"type": "text", "text": {"content": title}}]},
-        "URL":      {"url": youtube_url},
-        "Type":     {"select": {"name": NOTION_TYPE_NAME}},
+        "Name": {"title": [{"type": "text", "text": {"content": title}}]},
+        "URL": {"url": youtube_url},
+        "Type": {"select": {"name": NOTION_TYPE_NAME}},
         "Category": {"multi_select": [{"name": c} for c in cats]},
-        "Status":   {"status": {"name": st}},
+        "Status": {"status": {"name": st}},
     }
     desc = (description or "").strip()
     if desc:
@@ -529,7 +592,6 @@ def create_page(
     status: str | None = None,
     description: str | None = None,
 ) -> str:
-    """在数据库里新建一页，返回 page_id"""
     payload = {
         "parent": {"database_id": DATABASE_ID},
         "properties": build_page_properties(
@@ -542,11 +604,17 @@ def create_page(
     }
     resp = http_utils.post(
         "https://api.notion.com/v1/pages",
-        headers=HEADERS, json=payload, timeout=30,
+        headers=_headers(), json=payload, timeout=30,
     )
     if not resp.ok:
-        print(f"[ERROR] 创建页面失败: {resp.status_code} {resp.text}")
-        sys.exit(1)
+        hint = ""
+        if resp.status_code == 400:
+            hint = (
+                "\n提示：请检查目标 Notion 数据库是否包含所需属性列："
+                "Name (Title), URL (URL), Type (Select: 🎬 YouTube), "
+                "Category (Multi-select), Status (Status), Description (Text)。"
+            )
+        raise RuntimeError(f"创建页面失败: {resp.status_code} {resp.text}{hint}")
     return resp.json()["id"]
 
 
@@ -559,23 +627,17 @@ MIME_BY_EXT = {
     ".gif": "image/gif", ".webp": "image/webp", ".svg": "image/svg+xml",
 }
 
-# 同一次运行里同一张图只传一次（正文里同图多处引用很常见）
 _upload_cache: dict[str, str] = {}
 
 
 def upload_local_file(path: str) -> str:
-    """把本地文件传给 Notion，返回 file_upload id。失败抛异常，由调用方降级。
-
-    三步：建 file_upload 对象 → 把字节 POST 到 send 端点 → 拿 id 去引用。
-    id 有效期 1 小时，必须在这段时间内挂到块上，所以上传放在建页之后、贴块之前。
-    """
     real = os.path.abspath(path)
     if real in _upload_cache:
         return _upload_cache[real]
 
     size = os.path.getsize(real)
     if size > FILE_UPLOAD_MAX_BYTES:
-        raise RuntimeError(f"文件 {size // 1024 // 1024} MB，超过单文件 20 MB 上限")
+        raise RuntimeError(f"文件 {size / (1024 * 1024):.1f} MB，超过单文件 20.0 MB 上限")
 
     name = os.path.basename(real)
     ext = os.path.splitext(name)[1].lower()
@@ -583,20 +645,19 @@ def upload_local_file(path: str) -> str:
         raise RuntimeError(f"不支持的非图片文件类型：{ext or '(无扩展名)'}")
     mime = MIME_BY_EXT[ext]
 
+    up_headers = _upload_headers()
     resp = http_utils.post(
         "https://api.notion.com/v1/file_uploads",
-        headers=UPLOAD_HEADERS, json={}, timeout=30, label="file_upload.create",
+        headers=up_headers, json={}, timeout=30, label="file_upload.create",
     )
     if not resp.ok:
         raise RuntimeError(f"创建 file_upload 失败: {resp.status_code} {resp.text}")
     obj = resp.json()
     upload_id = obj["id"]
 
-    # send 端点是 multipart，不能带 Content-Type: application/json，
-    # 也不能自己拼 boundary——交给 requests 的 files= 去生成。
-    send_headers = {k: v for k, v in UPLOAD_HEADERS.items() if k != "Content-Type"}
+    send_headers = {k: v for k, v in up_headers.items() if k != "Content-Type"}
     with open(real, "rb") as fh:
-        payload = fh.read()      # 读进内存再发：文件句柄发完就到 EOF，重试会传出 0 字节
+        payload = fh.read()
     resp = http_utils.post(
         obj.get("upload_url") or f"https://api.notion.com/v1/file_uploads/{upload_id}/send",
         headers=send_headers, files={"file": (name, payload, mime)},
@@ -610,11 +671,6 @@ def upload_local_file(path: str) -> str:
 
 
 def resolve_local_images(blocks: list, base_dir: str, uploader=None) -> list:
-    """把解析阶段留下的本地图片占位块换成真正的 file_upload 引用。
-
-    找不到文件、或上传失败，都降级成一行提示文字——**绝不把占位块原样发出去**，
-    那种块 Notion 不认，整批 95 个块会一起 400。
-    """
     up = uploader or upload_local_file
     base_real = os.path.realpath(base_dir)
     out = []
@@ -632,18 +688,18 @@ def resolve_local_images(blocks: list, base_dir: str, uploader=None) -> list:
         except ValueError:
             in_base = False
         if not in_base or ext not in MIME_BY_EXT:
-            print(f"⚠️  图片路径越界或扩展名不受支持，已拒绝上传并降级：{src}")
+            print(f"⚠️  图片路径越界或扩展名不受支持，已拒绝上传并降级：{src}", file=sys.stderr)
             out.append(paragraph_block(f"🖼️ [待补图片：{alt or src}]"))
             continue
         if not os.path.isfile(full):
-            print(f"⚠️  图片不存在，降级成占位文字：{src}")
+            print(f"⚠️  图片不存在，降级成占位文字：{src}", file=sys.stderr)
             out.append(paragraph_block(f"🖼️ [待补图片：{alt or src}]"))
             continue
         try:
             out.append(uploaded_image_block(up(full)))
             print(f"  ↑ 已上传 {os.path.basename(full)}")
-        except Exception as e:                      # noqa: BLE001 —— 上传失败不该拖垮整篇
-            print(f"⚠️  上传失败，降级成占位文字：{src}（{e}）")
+        except Exception as e:
+            print(f"⚠️  上传失败，降级成占位文字：{src}（{e}）", file=sys.stderr)
             out.append(paragraph_block(f"🖼️ [待补图片：{alt or src}]"))
     return out
 
@@ -654,12 +710,9 @@ def has_uploaded_image(blocks: list) -> bool:
 
 
 def append_blocks(page_id: str, blocks: list) -> None:
-    """分批上传 blocks（每批最多 95 个）。失败抛异常，交给调用方收拾空页。"""
     for i in range(0, len(blocks), 95):
         chunk = blocks[i: i + 95]
-        # 引用 file_upload 的块旧版本号不认，这一批就换新版本发；
-        # 其余批次维持 2022-06-28，避免升版牵动查重与建页。
-        headers = UPLOAD_HEADERS if has_uploaded_image(chunk) else HEADERS
+        headers = _upload_headers() if has_uploaded_image(chunk) else _headers()
         resp = http_utils.patch(
             f"https://api.notion.com/v1/blocks/{page_id}/children",
             headers=headers, json={"children": chunk}, timeout=30,
@@ -669,28 +722,18 @@ def append_blocks(page_id: str, blocks: list) -> None:
 
 
 # ───────────────────────────────────────────
-# 防冲突逻辑
+# 原子查重与更新逻辑
 # ───────────────────────────────────────────
 
-# 当前四种产物类型在前；"深度文章"为已退役类型，仅保留识别能力以兼容历史文件。
-# 新增一种产物形态时，只需在这里登记类型名。
 TYPE_NAMES = ("图文精读", "逐字稿", "演讲实录", "观察稿", "深度文章")
-
-# 文件名里出现过的几种分隔写法都要认；按长度降序匹配，避免 "-" 抢先吃掉 " - "
 SEPARATORS = (" — ", " - ", "—", "-")
 
 
 def canonical_suffix(type_name: str) -> str:
-    """统一的后缀写法：全角破折号 + 类型名"""
     return f"—{type_name}"
 
 
 def detect_type_suffix(title: str) -> tuple:
-    """
-    从标题中提取 (base_title, canonical_type_suffix)。
-    识别不出类型时返回 (原标题, None)。
-    例：'Dylan Patel｜... - 逐字稿' → ('Dylan Patel｜...', '—逐字稿')
-    """
     for type_name in TYPE_NAMES:
         for sep in SEPARATORS:
             suffix = f"{sep}{type_name}"
@@ -699,41 +742,100 @@ def detect_type_suffix(title: str) -> tuple:
     return title, None
 
 
-def resolve_dedup(youtube_url: str, base_title: str, current_suffix: str) -> str:
-    """
-    防冲突核心逻辑，返回最终使用的页面标题。
-
-    页面标题一律自带类型后缀（含首次上传），这样线上每一页都自证类型，
-    不需要靠"推断另一种类型"去猜——猜错会给旧页贴上错误的后缀。
-
-    规则：
-    1. 线上已有同类型页（base + 当前后缀）→ 归档旧页，新建（更新语义）
-    2. 线上已有其他类型页 → 不动它
-    3. 线上有无类型后缀的历史页 → 无法判定其类型，保留不动并告警，交人工处理
-    """
+def plan_dedup(youtube_url: str, base_title: str, current_suffix: str) -> tuple[str, list[str]]:
+    """只读查重：返回 (最终标题, 待归档的同类型旧页 page_id 列表)，绝不在建新页前销毁旧页。"""
     final_title = f"{base_title}{current_suffix}"
     existing_pages = find_pages_by_url(youtube_url)
 
     if not existing_pages:
         print(f"📌 首次上传，标题：{final_title}")
-        return final_title
+        return final_title, []
 
+    to_archive: list[str] = []
     for pid, ptitle in existing_pages:
         p_base, p_suffix = detect_type_suffix(ptitle)
 
-        if p_suffix == current_suffix and p_base == base_title:
-            # 规则 1：同类型重复上传 → 归档旧版
-            print("♻️  同类型页面已存在，归档旧版本...")
-            archive_page(pid)
+        if p_suffix == current_suffix:
+            if p_base != base_title:
+                print(f"♻️  发现同视频同类型旧页（旧标题：「{ptitle}」），新页上传成功后将归档旧版...")
+            else:
+                print("♻️  同类型页面已存在，新页上传成功后将归档旧版本...")
+            to_archive.append(pid)
 
-        elif p_suffix is None and p_base == base_title:
-            # 规则 3：历史遗留的无后缀页，类型不可知 → 绝不猜
-            print(f"⚠️  线上存在一页无类型后缀的历史页「{ptitle}」，无法判定它属于哪种产物，已保留不动。")
-            print("    若它其实就是本次这一类，请在 Notion 手动归档后重传，避免留下重复页。")
+        elif p_suffix is None:
+            print(
+                f"⚠️  线上存在无类型后缀的历史页「{ptitle}」，无法判定其产物类型，已保留不动。"
+                "如与本次同类，请在 Notion 手动归档避免重复。",
+                file=sys.stderr,
+            )
 
-        # 规则 2：其他类型的页面 → 不动
+    return final_title, to_archive
 
-    return final_title
+
+def resolve_dedup(youtube_url: str, base_title: str, current_suffix: str) -> str:
+    """兼容旧调用签名；主流程应优先使用原子性的 upload_to_notion / plan_dedup。"""
+    title, old_ids = plan_dedup(youtube_url, base_title, current_suffix)
+    for pid in old_ids:
+        archive_page(pid)
+    return title
+
+
+def upload_to_notion(
+    *,
+    title_base: str,
+    current_suffix: str | None,
+    filename_title: str,
+    youtube_url: str,
+    blocks: list,
+    categories: list[str],
+    status: str,
+    description: str,
+) -> str:
+    """原子上传流程：先查重收集旧页 → 建新页并上传全部块 → 全部成功后再归档旧页。"""
+    if current_suffix is None:
+        print(
+            f"⚠️  文件名未带已知类型后缀（{'/'.join(TYPE_NAMES[:4])}），本次跳过查重，"
+            "重传会留下重复页。建议把文件名改成「<标题> - <类型>.md」。",
+            file=sys.stderr,
+        )
+        title = filename_title
+        old_page_ids: list[str] = []
+    else:
+        title, old_page_ids = plan_dedup(youtube_url, title_base, current_suffix)
+
+    ensure_cover_image(blocks, youtube_url)
+
+    print(f"📄 标题：{title}")
+    print(f"🏷️  属性：{NOTION_TYPE_NAME} | Category={','.join(categories)} | Status={status}")
+    print(f"📦 共 {len(blocks)} 个块")
+
+    print("🔗 正在创建 Notion 页面...")
+    page_id = create_page(
+        title,
+        youtube_url,
+        categories=categories,
+        status=status,
+        description=description,
+    )
+
+    print("⬆️  正在上传内容...")
+    try:
+        append_blocks(page_id, blocks)
+    except Exception:
+        print("🧹 内容上传失败，正在归档本次新建空页（原有线上旧页保持不变）...", file=sys.stderr)
+        try:
+            archive_page(page_id)
+        except Exception as cleanup_err:
+            print(f"⚠️  清理新建空页失败：{cleanup_err}", file=sys.stderr)
+        raise
+
+    for old_id in old_page_ids:
+        try:
+            archive_page(old_id)
+        except Exception as arch_err:
+            print(f"⚠️  新页已成功创建，但归档旧页 {old_id} 失败：{arch_err}", file=sys.stderr)
+
+    return page_id
 
 
 # ───────────────────────────────────────────
@@ -742,7 +844,7 @@ def resolve_dedup(youtube_url: str, base_title: str, current_suffix: str) -> str
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="将 Blog Markdown 文件上传到 Notion Resources Library 数据库。"
+        description="将 Markdown 成稿幂等上传到目标 Notion 数据库。"
     )
     parser.add_argument("markdown_file", help="本地 Markdown 成稿路径")
     parser.add_argument("youtube_url", help="原 YouTube 视频链接")
@@ -771,11 +873,11 @@ def main():
         categories = normalize_categories(args.categories)
         status = normalize_status(args.status)
     except ValueError as e:
-        print(f"[ERROR] {e}")
+        print(f"[ERROR] {e}", file=sys.stderr)
         sys.exit(1)
 
     if not NOTION_API_KEY or not DATABASE_ID:
-        print("[ERROR] NOTION_API_KEY or NOTION_DATABASE_ID not set in .env")
+        print("[ERROR] NOTION_API_KEY or NOTION_DATABASE_ID not set in .env", file=sys.stderr)
         sys.exit(1)
 
     md_path = args.markdown_file
@@ -788,46 +890,23 @@ def main():
     blocks = resolve_local_images(blocks, os.path.dirname(os.path.abspath(md_path)))
     description = args.description if args.description is not None else extract_description(content)
 
-    # 从文件名提取标题与类型
     basename = os.path.basename(md_path)
     filename_title = basename[:-3] if basename.endswith(".md") else basename
     base_title, current_suffix = detect_type_suffix(filename_title)
 
-    # 如果无法从文件名识别类型，直接用文件名作标题（此时查重无从判断，只能跳过）
-    if current_suffix is None:
-        print(f"⚠️  文件名未带已知类型后缀（{'/'.join(TYPE_NAMES[:4])}），本次跳过查重，"
-              f"重传会留下重复页。建议把文件名改成「<标题> - <类型>.md」。")
-        title = filename_title
-    else:
-        title = resolve_dedup(youtube_url, base_title, current_suffix)
-
-    # 在内容最前面插入视频封面图
-    vid_match = re.search(r"(?:v=|youtu\.be/|embed/|shorts/|/v/)([a-zA-Z0-9_-]{11})", youtube_url)
-    if vid_match:
-        thumbnail_url = f"https://img.youtube.com/vi/{vid_match.group(1)}/maxresdefault.jpg"
-        blocks.insert(0, image_block(thumbnail_url))
-
-    print(f"📄 标题：{title}")
-    print(f"🏷️  属性：{NOTION_TYPE_NAME} | Category={','.join(categories)} | Status={status}")
-    print(f"📦 共 {len(blocks)} 个块")
-
-    print("🔗 正在创建 Notion 页面...")
-    page_id = create_page(
-        title,
-        youtube_url,
-        categories=categories,
-        status=status,
-        description=description,
-    )
-
-    print("⬆️  正在上传内容...")
     try:
-        append_blocks(page_id, blocks)
-    except RuntimeError as e:
-        # 内容没传上去就留个空壳页，会被下次查重误判成"旧版本"，先清掉
-        print(f"[ERROR] {e}")
-        print("🧹 正在归档本次创建的空页面，避免留下空壳...")
-        archive_page(page_id)
+        page_id = upload_to_notion(
+            title_base=base_title,
+            current_suffix=current_suffix,
+            filename_title=filename_title,
+            youtube_url=youtube_url,
+            blocks=blocks,
+            categories=categories,
+            status=status,
+            description=description,
+        )
+    except Exception as e:
+        print(f"[ERROR] {e}", file=sys.stderr)
         sys.exit(1)
 
     clean_id = page_id.replace("-", "")

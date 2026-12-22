@@ -1,16 +1,4 @@
-"""语种校验的回归测试（拉丁字母占比抽检 + 轨道语种偏好）。
-
-守的是这个 bug：youtube-transcript.io 曾把某视频的阿拉伯语自动翻译轨标成
-`en` 返回，覆盖率校验完全达标（内容确实完整，只是文种不对），字幕被静默
-当成英文交给下游。`fetch_via_io()` 现在对抓到的文本做拉丁字母占比抽检，
-占比过低则判定该源本次抓取失败（抛异常），交调用方按既有的"换源重抓"逻辑
-处理，绝不静默放行一份文种不对的"英文"字幕。
-跑在 `run_all.py` 里时要注意：`test_fetch_coverage.py` 会把 `ft.fetch_via_io`
-整个替换成各种假实现，且跑完不还原（它只关心自己的用例）。若不处理，本文件拿到的
-`ft.fetch_via_io` 就是上一个测试文件残留的 mock，测不到真正的语种校验逻辑，还会
-静默通过——比测试本身缺失更危险。所以每次 `main()` 开头都用 `importlib.reload`
-把 `fetch_transcript` 复位到源码定义的原始状态，再开始跑。
-"""
+"""语种校验、非拉丁原生视频兼容、URL/时间戳边界的回归测试。"""
 import importlib
 
 from _bootstrap import check
@@ -20,6 +8,7 @@ import fetch_transcript as ft
 
 ARABIC_SAMPLE = "مرحبا بكم في هذه الحلقة اليوم سنتحدث عن الذكاء الاصطناعي وتطبيقاته المختلفة في الصناعة"
 ENGLISH_SAMPLE = "Welcome to today's episode where we talk about artificial intelligence and its applications"
+CHINESE_SAMPLE = "欢迎来到本期节目今天我们来深入讨论大语言模型与分布式训练架构的演进趋势与实践细节"
 
 
 class _FakeResponse:
@@ -41,7 +30,6 @@ def _item_with_tracks(tracks):
 
 
 def _track(text, language=None, n_repeat=30):
-    """构造一条轨道：把 text 重复拼成若干带时间戳的分段，语种字段可选。"""
     segs = [{"start": i * 2, "text": text} for i in range(n_repeat)]
     t = {"transcript": segs}
     if language is not None:
@@ -57,60 +45,94 @@ def test_latin_ratio_unit():
     check(ratio is not None and ratio < 0.1,
           "纯阿拉伯语样本拉丁字母占比接近 0", ratio)
     check(ft._latin_ratio("hi") is None,
-          "样本太短（<50 个字母）时返回 None，不当成通过或失败", ft._latin_ratio("hi"))
-    # 时间戳格式不应被计入字母统计，也不应干扰占比计算
+          "样本太短（<50 个字母）时返回 None", ft._latin_ratio("hi"))
     tagged = "[00:02] " + ENGLISH_SAMPLE
     check(ft._latin_ratio(tagged) > 0.9,
-          "剥离 [MM:SS] 时间戳后再算占比，不受格式干扰", ft._latin_ratio(tagged))
+          "剥离 [MM:SS] 时间戳后再算占比", ft._latin_ratio(tagged))
+
+
+def test_url_and_timestamp_parsing():
+    print("── URL 与时间戳边界 ──")
+    check(ft.extract_video_id("https://www.youtube.com/live/abcdefghijk?si=123") == "abcdefghijk",
+          "支持 /live/<video_id> 直播回放链接")
+    check(ft.extract_video_id("https://youtu.be/abcdefghijklm") is None,
+          "超长非法 13 位 ID 不被截断误匹配")
+    tx = "[01:05:30] late segment\nmentions [99:59] in middle of text"
+    check(ft._last_ts(tx) == 3930.0,
+          "_last_ts 锚定行首并支持 [H:MM:SS]，不受正文内方括号干扰", ft._last_ts(tx))
 
 
 def test_fetch_via_io_rejects_mislabeled_track():
-    print("── fetch_via_io：非英文轨道被标成 en 时判定失败 ──")
-
-    # 单条轨道，没有语种字段（复现实例 bug：付费源返回体里就是没有可靠的语种标注），
-    # 内容却是阿拉伯语 —— 拉丁字母占比检查必须拦下它，而不是静默当英文放行。
+    print("── fetch_via_io：非英文轨道被标成 en 或缺语种时判定失败 ──")
     orig_post = ft.http_utils.post
     try:
-        def fake_post(url, **kwargs):
-            return _FakeResponse(_item_with_tracks([_track(ARABIC_SAMPLE, language=None)]))
+        for lang in (None, "en"):
+            def fake_post(url, **kwargs):
+                return _FakeResponse(_item_with_tracks([_track(ARABIC_SAMPLE, language=lang)]))
 
-        ft.http_utils.post = fake_post
-        try:
-            ft.fetch_via_io("dummyid")
-            raised, msg = False, None
-        except RuntimeError as e:
-            raised, msg = True, str(e)
-        check(raised, "阿拉伯语轨道（无语种字段）被拒绝，抛出 RuntimeError 而非静默返回")
-        check(bool(msg) and ("语种" in msg or "latin" in msg.lower()),
-              "报错信息说明了是语种问题，便于人工排查", msg)
+            ft.http_utils.post = fake_post
+            try:
+                ft.fetch_via_io("dummyid")
+                raised, msg = False, None
+            except RuntimeError as e:
+                raised, msg = True, str(e)
+            check(raised and bool(msg) and ("语种" in msg or "latin" in msg.lower()),
+                  f"阿拉伯语轨道（language={lang!r}）被语种闸门拦截", msg)
     finally:
         ft.http_utils.post = orig_post
 
 
-def test_fetch_via_io_accepts_clean_english_track():
-    print("── fetch_via_io：正常英文轨道照常通过 ──")
-
+def test_fetch_via_io_allows_explicit_non_latin_native_track():
+    print("── fetch_via_io：明确标注非拉丁语种（中文）的原生轨道正常放行 ──")
     orig_post = ft.http_utils.post
     try:
         def fake_post(url, **kwargs):
-            return _FakeResponse(_item_with_tracks([_track(ENGLISH_SAMPLE, language="en")]))
+            return _FakeResponse(_item_with_tracks([_track(CHINESE_SAMPLE, language="zh-Hans")]))
 
         ft.http_utils.post = fake_post
-        text, duration, description = ft.fetch_via_io("dummyid")
-        check(bool(text) and duration == 600,
-              "正常英文轨道抓取成功，未被语种检查误伤", (bool(text), duration))
+        res = ft.fetch_via_io("dummyid")
+        check(len(res) == 4 and res[3] == "zh-Hans" and "大语言模型" in res[0],
+              "显式标注 zh-Hans 的原生中文轨道不被拉丁字母检查误杀，并返回真实语种",
+              (len(res), res[3] if len(res) == 4 else None))
+    finally:
+        ft.http_utils.post = orig_post
+
+
+def test_fetch_via_io_accepts_clean_english_and_flattens_newlines():
+    print("── fetch_via_io：英文轨道正常通过且展平段内换行、兼容 list fallback ──")
+    orig_post = ft.http_utils.post
+    try:
+        def fake_post(url, **kwargs):
+            return _FakeResponse(_item_with_tracks([
+                _track("Welcome line one\ncontinued line two " + ENGLISH_SAMPLE, language="en", n_repeat=10),
+            ]))
+
+        ft.http_utils.post = fake_post
+        text, duration, description, lang = ft.fetch_via_io("dummyid")
+        check(bool(text) and duration == 600 and lang == "en",
+              "正常英文轨道抓取成功并返回 language='en'", (bool(text), duration, lang))
+        check(all(ln.startswith("[") for ln in text.splitlines()),
+              "字幕段内换行已展平为空格，每行均保留 [MM:SS] 前缀", text.splitlines()[:2])
+
+        # Fallback: no tracks, item["transcript"] is a list of segments
+        def fake_list_fallback(url, **kwargs):
+            return _FakeResponse([{
+                "microformat": {"playerMicroformatRenderer": {"lengthSeconds": "60"}},
+                "transcript": [{"start": 0, "text": ENGLISH_SAMPLE}],
+            }])
+
+        ft.http_utils.post = fake_list_fallback
+        text2, dur2, _, _ = ft.fetch_via_io("dummyid")
+        check(text2.startswith("[00:00]") and dur2 == 60,
+              "兜底 transcript 为 list 形态时安全格式化而不抛 TypeError", text2[:40])
     finally:
         ft.http_utils.post = orig_post
 
 
 def test_fetch_via_io_prefers_english_tagged_track():
     print("── fetch_via_io：多轨道时优先选 en 标注的那条 ──")
-
     orig_post = ft.http_utils.post
     try:
-        # 第一条轨道语种字段缺失但内容是阿拉伯语，第二条明确标 en 且内容正常。
-        # 若沿用旧逻辑"直接取 tracks[0]"，会选中第一条、被语种检查拦下报失败；
-        # 修复后应优先选中第二条，正常返回。
         def fake_post(url, **kwargs):
             return _FakeResponse(_item_with_tracks([
                 _track(ARABIC_SAMPLE, language=None),
@@ -118,21 +140,20 @@ def test_fetch_via_io_prefers_english_tagged_track():
             ]))
 
         ft.http_utils.post = fake_post
-        text, duration, description = ft.fetch_via_io("dummyid")
-        check(bool(text) and "Welcome" in text,
-              "多轨道场景下优先选中 en 标注的轨道，而不是排在前面的那条", text[:60])
+        text, duration, description, lang = ft.fetch_via_io("dummyid")
+        check(bool(text) and "Welcome" in text and lang == "en",
+              "多轨道场景下优先选中 en 标注轨道", (lang, text[:50]))
     finally:
         ft.http_utils.post = orig_post
 
 
 def main():
-    # 上一个测试文件（test_fetch_coverage.py）跑完会把 ft.fetch_via_io /
-    # ft.fetch_via_ytapi 等整个换成假实现且不还原，reload 一次拿回真实实现，
-    # 否则本文件测的其实是别人留下的 mock，会静默"通过"却什么都没测到。
     importlib.reload(ft)
     test_latin_ratio_unit()
+    test_url_and_timestamp_parsing()
     test_fetch_via_io_rejects_mislabeled_track()
-    test_fetch_via_io_accepts_clean_english_track()
+    test_fetch_via_io_allows_explicit_non_latin_native_track()
+    test_fetch_via_io_accepts_clean_english_and_flattens_newlines()
     test_fetch_via_io_prefers_english_tagged_track()
 
 

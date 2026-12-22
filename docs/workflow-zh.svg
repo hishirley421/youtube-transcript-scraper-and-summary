@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <svg viewBox="0 0 960 460" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="workflow-zh-title workflow-zh-desc" id="workflow-zh-root">
         <title id="workflow-zh-title">YouTube 视频深度转写工作流架构</title>
-        <desc id="workflow-zh-desc">从播客雷达发现选题与字幕完整度闸门采集，经三模式起草、图解引擎、对照核校机检与三角色 Council 终审，最终幂等同步至 Notion 并通过评论棘轮进化规则的端到端架构。</desc>
+        <desc id="workflow-zh-desc">从选题预判与双源字幕完整度闸门采集，经三模式起草、图解引擎、对照核校机检与三角色 Council 终审，最终幂等同步至 Notion 并通过评论棘轮进化规则的端到端架构。</desc>
         <defs>
       <style>#workflow-zh-root { --color-paper:  #f5f5f5;
       --color-ink:    #2d3142;
@@ -32,10 +32,10 @@
         <rect width="100%" height="100%" fill="#f5f5f5"/>
 
         <!-- ZONES (3 flat zones, painted before arrows and nodes) -->
-        <!-- Zone 1: Discovery & Ingest -->
+        <!-- Zone 1: Screen & Ingest -->
         <rect x="24" y="36" width="232" height="304" rx="8" fill="#2d3142" stroke="#2d3142" stroke-width="0.8" fill-opacity="0.02" stroke-opacity="0.10"/>
         <rect x="40" y="40" width="96" height="16" rx="2" fill="#f5f5f5"/>
-        <text x="88" y="52" fill="#5a6580" font-size="12" font-weight="500" font-family="'Geist', 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">发现与采集</text>
+        <text x="88" y="52" fill="#5a6580" font-size="12" font-weight="500" font-family="'Geist', 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">输入与采集</text>
 
         <!-- Zone 2: Drafting & QA -->
         <rect x="284" y="36" width="420" height="304" rx="8" fill="#2d3142" stroke="#2d3142" stroke-width="0.8" fill-opacity="0.02" stroke-opacity="0.10"/>
@@ -48,7 +48,7 @@
         <text x="796" y="52" fill="#5a6580" font-size="12" font-weight="500" font-family="'Geist', 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">发布与进化</text>
 
         <!-- ARROWS (all orthogonal, painted before nodes) -->
-        <!-- N1 -> N2: optional radar pick -->
+        <!-- N1 -> N2: optional topic screening -->
         <line x1="140" y1="168" x2="140" y2="228" stroke="#4f5d75" stroke-width="1" stroke-dasharray="5,4" marker-end="url(#workflow-zh-arrow)"/>
         <rect x="148" y="192" width="32" height="12" rx="2" fill="#f5f5f5"/>
         <text x="164" y="201" fill="#5a6580" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">URL</text>
@@ -87,13 +87,13 @@
         <text x="612" y="353" fill="#5a6580" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">RULES</text>
 
         <!-- NODES (8 nodes total, on 4px grid) -->
-        <!-- N1: Podcast Radar (input) -->
+        <!-- N1: Topic Screening (input) -->
         <rect x="44" y="80" width="192" height="88" rx="6" fill="#f5f5f5"/>
         <rect x="44" y="80" width="192" height="88" rx="6" fill="#4f5d75" stroke="#5a6580" stroke-width="1" fill-opacity="0.10"/>
         <rect x="52" y="88" width="44" height="12" rx="2" fill="none" stroke="#5a6580" stroke-width="0.8" stroke-opacity="0.45"/>
         <text x="74" y="97" fill="#5a6580" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">INPUT</text>
-        <text x="140" y="128" fill="#2d3142" font-size="13" font-weight="600" font-family="'Geist', 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">日常选题播客雷达</text>
-        <text x="140" y="148" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">radar.py · 20 RSS</text>
+        <text x="140" y="128" fill="#2d3142" font-size="13" font-weight="600" font-family="'Geist', 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">链接输入与选题预判</text>
+        <text x="140" y="148" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">topic_assessment · free</text>
 
         <!-- N2: Transcript Gate (backend) -->
         <rect x="44" y="228" width="192" height="88" rx="6" fill="#f5f5f5"/>
@@ -109,7 +109,7 @@
         <rect x="312" y="88" width="52" height="12" rx="2" fill="none" stroke="#4f5d75" stroke-width="0.8" stroke-opacity="0.45"/>
         <text x="338" y="97" fill="#5a6580" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">OPTIONAL</text>
         <text x="392" y="128" fill="#2d3142" font-size="13" font-weight="600" font-family="'Geist', 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif" text-anchor="middle">图解与配图引擎</text>
-        <text x="392" y="148" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">diagram-design · 52 types</text>
+        <text x="392" y="148" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">diagram-design / SVG·PNG</text>
 
         <!-- N3: Mode Router & Drafting (backend) -->
         <rect x="304" y="228" width="176" height="88" rx="6" fill="#f5f5f5"/>

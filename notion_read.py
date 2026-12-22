@@ -1,38 +1,27 @@
 #!/usr/bin/env python3
 """
-从 Notion 读回页面内容（终校 / 二次复核 / Agent Council 用）。
+从 Notion 读回页面完整文本（用于上传后读回核对 / 终校 / Agent Council 输入）。
 
 Usage:
-    python3 notion_read.py <page_id_or_url>
+    python3 -B notion_read.py <page_id_or_url>
 
-作用：
-    用 .env 里的 NOTION_API_KEY（与 notion_upload.py 同一个 Notion Integration）
-    把【已上传/已编辑】的 Notion 页面拉回本地纯文本，便于：
-      - 对照字幕做终校；
-      - 喂给 Agent Council 的评审 / 核实 Agent（务必喂完整正文，勿喂压缩摘要）。
-
-⚠️ 访问权限坑（务必知道）：
-    页面必须"连接(Connection)"给上述集成才读得到。
-    - notion_upload.py 新建在目标数据库里的页面，集成自带访问权；
-    - 但一旦页面被【移出该数据库】（挪进个人空间），集成立即失去访问权，
-      本脚本会返回 404 object_not_found；
-    - 解决：在 Notion 打开该页 → 右上角 ••• → Connections →
-      添加你的 Notion 集成，即可恢复读取/写入。
-    - 本地代理偶发 SSL 中断，请求走 http_utils 的统一退避重试。
-
-输出：纯文本（标题 + 各 block，按层级缩进；图片/视频标 [IMAGE]/[VIDEO]）。
+支持标准页面 URL、带横杠 UUID 及数据库侧栏弹窗 URL（?v=...&p=<page_id>）。
+页面读取发生 HTTP 错误时向 stderr 报错并以非零退出码终止。
 """
 from __future__ import annotations
 
 import os
+import re
 import sys
+from urllib.parse import parse_qs, urlparse
 
 try:
     from dotenv import load_dotenv
-except ModuleNotFoundError:
-    if os.environ.get("_YT2BLOG_REEXEC") != "1" and os.path.exists("/usr/bin/python3"):
-        os.environ["_YT2BLOG_REEXEC"] = "1"
-        os.execv("/usr/bin/python3", ["/usr/bin/python3", *sys.argv])
+except ModuleNotFoundError as exc:
+    print(
+        f"[ERROR] 缺少运行依赖：{exc.name}。请先激活虚拟环境并执行 `pip install -r requirements.txt`。",
+        file=sys.stderr,
+    )
     raise
 
 import http_utils
@@ -40,54 +29,41 @@ import http_utils
 load_dotenv()
 
 KEY = os.environ.get("NOTION_API_KEY", "")
-HEADERS = {"Authorization": f"Bearer {KEY}", "Notion-Version": "2022-06-28"}
+NOTION_VERSION = "2022-06-28"
+
+
+def _headers() -> dict:
+    return {
+        "Authorization": f"Bearer {KEY}",
+        "Notion-Version": NOTION_VERSION,
+    }
 
 
 def _get(url: str):
-    """GET with retries——退避策略与 fetch/upload 统一，见 http_utils。"""
-    return http_utils.get(url, headers=HEADERS, timeout=30, label="notion-read")
+    return http_utils.get(url, headers=_headers(), timeout=30, label="notion")
 
 
-def _rich_text(arr, *, markdown: bool = True) -> str:
-    """还原为 Markdown。默认保留加粗 / 行内代码 / 链接——读回线上稿再落回本地时，
-    只取 plain_text 会把编辑在 Notion 里做的重点标记全部丢掉。"""
-    if not arr:
-        return ""
-    out = []
-    for x in arr:
-        s = x.get("plain_text", "")
-        if not s:
-            continue
-        if markdown:
-            ann = x.get("annotations", {})
-            # 前后空白留在标记外面，否则 **  加粗 ** 在 Markdown 里不生效
-            lead = s[: len(s) - len(s.lstrip())]
-            trail = s[len(s.rstrip()):]
-            core = s.strip()
-            if core:
-                if ann.get("code"):
-                    core = f"`{core}`"
-                if ann.get("bold"):
-                    core = f"**{core}**"
-                if ann.get("italic"):
-                    core = f"*{core}*"
-                href = x.get("href")
-                if href:
-                    core = f"[{core}]({href})"
-            s = lead + core + trail
-        out.append(s)
-    return "".join(out)
+def _rich_text(arr: list) -> str:
+    return "".join(x.get("plain_text", "") for x in arr)
 
 
 def _block_text(b: dict) -> str:
     t = b["type"]
     d = b.get(t, {})
+    if t == "code":
+        lang = d.get("language") or ""
+        return f"```{lang}\n{_rich_text(d.get('rich_text', []))}\n```"
+    if t == "callout":
+        icon = (d.get("icon") or {}).get("emoji") or "💡"
+        return f"{icon} " + _rich_text(d.get("rich_text", []))
+    if t == "table_row":
+        cells = [_rich_text(cell) for cell in d.get("cells", [])]
+        return "| " + " | ".join(cells) + " |"
     if "rich_text" in d:
         prefix = {
             "heading_1": "# ", "heading_2": "## ", "heading_3": "### ",
             "bulleted_list_item": "- ", "numbered_list_item": "1. ",
-            "quote": "> ", "to_do": "[] ", "callout": "💡 ",
-            "toggle": "▸ ", "paragraph": "",
+            "quote": "> ", "to_do": "[] ", "toggle": "▸ ", "paragraph": "",
         }.get(t, "")
         return prefix + _rich_text(d["rich_text"])
     if t == "divider":
@@ -109,8 +85,7 @@ def fetch_children(block_id: str, depth: int = 0, out: list | None = None) -> li
     while url:
         r = _get(url)
         if not r.ok:
-            out.append("  " * depth + f"[ERROR {r.status_code}: {r.text[:160]}]")
-            return out
+            raise RuntimeError(f"读取页面块失败（HTTP {r.status_code}）：{r.text[:200]}")
         j = r.json()
         for b in j.get("results", []):
             out.append("  " * depth + _block_text(b))
@@ -127,47 +102,56 @@ def fetch_children(block_id: str, depth: int = 0, out: list | None = None) -> li
 def page_title(page_id: str) -> str:
     r = _get(f"https://api.notion.com/v1/pages/{page_id}")
     if not r.ok:
-        return f"[meta ERROR {r.status_code}]"
+        raise RuntimeError(f"读取页面元数据失败（HTTP {r.status_code}）：{r.text[:200]}")
     for _, v in r.json().get("properties", {}).items():
         if v.get("type") == "title":
             return _rich_text(v["title"])
     return "(untitled)"
 
 
-def _normalize_id(s: str) -> str:
-    """从 URL 或带横杠 ID 里抽出 32 位 page id。
-
-    注意：不能对整条 URL 做 replace("-","") ——slug 末尾若是 hex 字符
-    （如 "Anthropic" 的 c）会被粘到真实 id 前面，导致取错 32 位。
-    """
-    import re
-    s = s.split("?")[0].split("#")[0]
-    # ① 优先匹配带横杠的标准 UUID
+def _extract_id_token(raw: str) -> str:
     m = re.search(
         r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-"
-        r"[0-9a-fA-F]{4}-[0-9a-fA-F]{12}", s)
+        r"[0-9a-fA-F]{4}-[0-9a-fA-F]{12}", raw)
     if m:
         return m.group(0).replace("-", "")
-    # ② 取最后一段路径里的尾部 32 位 hex（id 总在末尾，取末 32 位可避开 slug 粘连）
-    tail = s.rstrip("/").split("/")[-1]
+    tail = raw.rstrip("/").split("/")[-1]
     hexonly = re.sub(r"[^0-9a-fA-F]", "", tail)
     if len(hexonly) >= 32:
         return hexonly[-32:]
-    m = re.search(r"([0-9a-fA-F]{32})", s.replace("-", ""))
-    return m.group(1) if m else s
+    m = re.search(r"([0-9a-fA-F]{32})", raw.replace("-", ""))
+    return m.group(1) if m else raw
+
+
+def _normalize_id(s: str) -> str:
+    """从 URL、数据库侧栏链接（?p=<page_id>）或带横杠 ID 中提取 32 位 page id。"""
+    parsed = urlparse(s.strip())
+    if parsed.query:
+        qs = parse_qs(parsed.query)
+        p_vals = qs.get("p")
+        if p_vals and p_vals[0]:
+            return _extract_id_token(p_vals[0])
+    base = s.split("?")[0].split("#")[0]
+    return _extract_id_token(base)
 
 
 def main():
     if not KEY:
-        print("[ERROR] NOTION_API_KEY not set in .env")
+        print("[ERROR] NOTION_API_KEY not set in .env", file=sys.stderr)
         sys.exit(1)
     if len(sys.argv) < 2:
-        print("Usage: python3 notion_read.py <page_id_or_url>")
+        print("Usage: python3 -B notion_read.py <page_id_or_url>", file=sys.stderr)
         sys.exit(1)
     pid = _normalize_id(sys.argv[1])
-    print("TITLE:", page_title(pid))
+    try:
+        title = page_title(pid)
+        lines = fetch_children(pid)
+    except Exception as exc:
+        print(f"[ERROR] {exc}", file=sys.stderr)
+        sys.exit(1)
+    print("TITLE:", title)
     print("=" * 70)
-    print("\n".join(fetch_children(pid)))
+    print("\n".join(lines))
 
 
 if __name__ == "__main__":

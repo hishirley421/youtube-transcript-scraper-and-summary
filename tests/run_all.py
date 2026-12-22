@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
-"""跑全部回归测试：`python3 tests/run_all.py`
+"""运行全部回归测试：`python3 -B tests/run_all.py`
 
-不依赖 pytest，纯标准库。每个 test_*.py 也可以单独跑。
-这些测试守的都是"不报错、只是悄悄出错"那一类 bug——查重失效、半截字幕放行、
-正文内容在上传时变形。改动 fetch_transcript.py / notion_upload.py / http_utils.py 后请务必跑一遍。
+无需 pytest 等额外测试框架（仅需安装 requirements.txt 中的项目运行依赖）。
+每个 test_*.py 也可单独执行。
 """
 import os
 import sys
@@ -12,10 +11,11 @@ import traceback
 try:
     import dotenv  # noqa: F401
     import requests  # noqa: F401
-except ModuleNotFoundError:
-    if os.environ.get("_YT2BLOG_REEXEC") != "1" and os.path.exists("/usr/bin/python3"):
-        os.environ["_YT2BLOG_REEXEC"] = "1"
-        os.execv("/usr/bin/python3", ["/usr/bin/python3", *sys.argv])
+except ModuleNotFoundError as exc:
+    print(
+        f"[ERROR] 缺少运行依赖：{exc.name}。请先激活虚拟环境并执行 `pip install -r requirements.txt`。",
+        file=sys.stderr,
+    )
     raise
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -28,9 +28,9 @@ MODULES = [
     "test_notion_properties",
     "test_markdown_blocks",
     "test_notion_images",
+    "test_notion_read",
     "test_edit_check",
     "test_mode_b_check",
-    "test_radar",
 ]
 
 
@@ -40,7 +40,7 @@ def main() -> int:
         mod = __import__(name)
         try:
             mod.main()
-        except Exception:                        # noqa: BLE001
+        except Exception:  # noqa: BLE001
             failed.append(name)
             print(f"  ❌ {name} 失败：")
             traceback.print_exc()

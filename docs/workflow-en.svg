@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <svg viewBox="0 0 960 460" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="workflow-en-title workflow-en-desc" id="workflow-en-root">
         <title id="workflow-en-title">YouTube Editorial Transcription Workflow Architecture</title>
-        <desc id="workflow-en-desc">End-to-end architecture from podcast radar discovery and transcript coverage gating through multi-mode drafting, diagram generation, fact-checking, three-role Agent Council QA, Notion sync, and Ratchet rule evolution.</desc>
+        <desc id="workflow-en-desc">End-to-end architecture from YouTube URL screening and transcript coverage gating through multi-mode drafting, diagram generation, fact-checking, three-role Agent Council QA, Notion sync, and Ratchet rule evolution.</desc>
         <defs>
       <style>#workflow-en-root { --color-paper:  #f5f5f5;
       --color-ink:    #2d3142;
@@ -32,10 +32,10 @@
         <rect width="100%" height="100%" fill="#f5f5f5"/>
 
         <!-- ZONES (3 flat zones, painted before arrows and nodes) -->
-        <!-- Zone 1: Discovery & Ingest -->
+        <!-- Zone 1: Screen & Ingest -->
         <rect x="24" y="36" width="232" height="304" rx="8" fill="#2d3142" stroke="#2d3142" stroke-width="0.8" fill-opacity="0.02" stroke-opacity="0.10"/>
         <rect x="40" y="40" width="132" height="12" rx="2" fill="#f5f5f5"/>
-        <text x="106" y="49" fill="#5a6580" font-size="8" font-weight="500" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.14em">DISCOVERY &amp; INGEST</text>
+        <text x="106" y="49" fill="#5a6580" font-size="8" font-weight="500" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.14em">SCREEN &amp; INGEST</text>
 
         <!-- Zone 2: Drafting & QA -->
         <rect x="284" y="36" width="420" height="304" rx="8" fill="#2d3142" stroke="#2d3142" stroke-width="0.8" fill-opacity="0.02" stroke-opacity="0.10"/>
@@ -48,7 +48,7 @@
         <text x="810" y="49" fill="#5a6580" font-size="8" font-weight="500" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.14em">PUBLISH &amp; EVOLVE</text>
 
         <!-- ARROWS (all orthogonal, painted before nodes) -->
-        <!-- N1 -> N2: optional radar pick -->
+        <!-- N1 -> N2: optional topic screening -->
         <line x1="140" y1="168" x2="140" y2="228" stroke="#4f5d75" stroke-width="1" stroke-dasharray="5,4" marker-end="url(#workflow-en-arrow)"/>
         <rect x="148" y="192" width="32" height="12" rx="2" fill="#f5f5f5"/>
         <text x="164" y="201" fill="#5a6580" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">URL</text>
@@ -87,13 +87,13 @@
         <text x="612" y="353" fill="#5a6580" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">RULES</text>
 
         <!-- NODES (8 nodes total, on 4px grid) -->
-        <!-- N1: Podcast Radar (input) -->
+        <!-- N1: Topic Screening (input) -->
         <rect x="44" y="80" width="192" height="88" rx="6" fill="#f5f5f5"/>
         <rect x="44" y="80" width="192" height="88" rx="6" fill="#4f5d75" stroke="#5a6580" stroke-width="1" fill-opacity="0.10"/>
         <rect x="52" y="88" width="44" height="12" rx="2" fill="none" stroke="#5a6580" stroke-width="0.8" stroke-opacity="0.45"/>
         <text x="74" y="97" fill="#5a6580" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">INPUT</text>
-        <text x="140" y="128" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Podcast Radar</text>
-        <text x="140" y="148" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">radar.py · 20 RSS</text>
+        <text x="140" y="128" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Topic Screening</text>
+        <text x="140" y="148" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">topic_assessment · free</text>
 
         <!-- N2: Transcript Gate (backend) -->
         <rect x="44" y="228" width="192" height="88" rx="6" fill="#f5f5f5"/>
@@ -109,7 +109,7 @@
         <rect x="312" y="88" width="52" height="12" rx="2" fill="none" stroke="#4f5d75" stroke-width="0.8" stroke-opacity="0.45"/>
         <text x="338" y="97" fill="#5a6580" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">OPTIONAL</text>
         <text x="392" y="128" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Diagram Engine</text>
-        <text x="392" y="148" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">diagram-design · 52 types</text>
+        <text x="392" y="148" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">diagram-design / SVG·PNG</text>
 
         <!-- N3: Mode Router & Draft (backend) -->
         <rect x="304" y="228" width="176" height="88" rx="6" fill="#f5f5f5"/>
