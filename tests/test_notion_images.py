@@ -18,6 +18,7 @@ def _blocks(md: str):
 
 
 def run():
+    print("── 本地图片上传与安全边界 ──")
     # ── 解析：外链仍走 external，本地路径留占位块 ──
     b = _blocks("![封面](https://example.com/a.png)")
     check(b[0]["image"]["type"] == "external", "http(s) 外链仍走 external image block")
@@ -45,7 +46,7 @@ def run():
         check(out[0]["image"]["file_upload"]["id"] == "upload-id-123", "引用的是上传返回的 id")
         check(len(calls) == 1, "上传被调用一次", calls)
 
-        # 同一张图在正文里出现两次，只应上传一次（这里靠调用方缓存，函数级不缓存）
+        # 同一张图多处引用都能正确替换为 file_upload（真实去重由 upload_local_file 的 _upload_cache 负责）
         two = _blocks("![图 1](figs/f1.png)\n\n![图 1 再次引用](figs/f1.png)")
         out = nu.resolve_local_images(two, d, uploader=fake_upload)
         check(all(x["image"]["type"] == "file_upload" for x in out if x["type"] == "image"),
@@ -89,7 +90,7 @@ def run():
     check(nu.has_uploaded_image([nu.uploaded_image_block("x")]), "识别出批次里有 file_upload 块")
     check(not nu.has_uploaded_image([nu.image_block("https://e.com/a.png")]),
           "纯外链批次不触发版本号切换")
-    check(nu.UPLOAD_HEADERS["Notion-Version"] != nu.HEADERS["Notion-Version"],
+    check(nu._upload_headers()["Notion-Version"] != nu._headers()["Notion-Version"],
           "上传用的版本号与查重 / 建页用的不是同一个")
 
 

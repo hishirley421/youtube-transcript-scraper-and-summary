@@ -250,8 +250,8 @@ def fetch_via_ytapi(video_id: str, retries: int = 2) -> typing.Tuple[str, typing
     from youtube_transcript_api import YouTubeTranscriptApi
     import requests as _requests
 
-    last_exc: typing.Optional[Exception] = None
-    for attempt in range(retries + 1):
+    max_retries = max(0, int(retries))
+    for attempt in range(max_retries + 1):
         try:
             try:
                 listing = YouTubeTranscriptApi().list(video_id)
@@ -271,31 +271,23 @@ def fetch_via_ytapi(video_id: str, retries: int = 2) -> typing.Tuple[str, typing
             if hasattr(raw, "to_raw_data"):
                 raw = raw.to_raw_data()
 
-            lines = []
-            for seg in raw:
-                text = " ".join((seg.get("text") or "").split())
-                if text:
-                    lines.append(_fmt(float(seg.get("start", 0)), text))
-            return "\n".join(lines), track.language_code
+            return _format_segments(raw), track.language_code
         except Exception as exc:
             is_transient = (
                 isinstance(exc, (OSError, _requests.RequestException))
                 or any(tok in type(exc).__name__ for tok in _TRANSIENT_YTAPI_ERRORS)
             )
-            if not is_transient or attempt == retries:
+            if not is_transient or attempt == max_retries:
                 raise
-            last_exc = exc
             wait = 1.5 * (2 ** attempt)
             print(
                 f"[youtube-transcript-api] 临时异常（{type(exc).__name__}: {exc}），{wait:.0f}s 后重试"
-                f"（第 {attempt + 1}/{retries} 次）",
+                f"（第 {attempt + 1}/{max_retries} 次）",
                 file=sys.stderr,
             )
             time.sleep(wait)
 
-    if last_exc:
-        raise last_exc
-    raise RuntimeError("youtube-transcript-api 抓取失败")
+    raise RuntimeError("unreachable")
 
 
 def _parse_args(argv: list[str]) -> argparse.Namespace:
@@ -363,9 +355,7 @@ def main():
         nonlocal duration, description
         if not API_AUTH or API_AUTH == "Basic ":
             raise RuntimeError("YOUTUBE_TRANSCRIPT_API_KEY 未配置，跳过付费源")
-        res = fetch_via_io(video_id)
-        tx, dur, desc = res[:3]
-        lang = res[3] if len(res) > 3 else None
+        tx, dur, desc, lang = fetch_via_io(video_id)
         if dur:
             duration = dur
         if desc:

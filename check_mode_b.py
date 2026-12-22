@@ -86,7 +86,6 @@ class Block:
     kind: str
     lines: list[str]
     start_line: int
-    end_line: int
     blank_before: int
 
     @property
@@ -96,13 +95,7 @@ class Block:
 
 @dataclass
 class Chapter:
-    title: str
-    heading_line: int
     blocks: list[Block]
-
-    @property
-    def body_text(self) -> str:
-        return "\n\n".join(b.text for b in self.blocks)
 
 
 def strip_timestamps_for_diff(text: str) -> list[str]:
@@ -145,12 +138,6 @@ def parse_document(raw_text: str) -> dict:
     stripped_one = norm[:-1] if has_trailing_newline else norm
     raw_lines = stripped_one.split("\n") if stripped_one != "" else []
 
-    eof_blank_lines = 0
-    idx = len(raw_lines) - 1
-    while idx >= 0 and raw_lines[idx].strip() == "":
-        eof_blank_lines += 1
-        idx -= 1
-
     max_blanks = 0
     cur_blanks = 0
     for ln in raw_lines:
@@ -190,12 +177,12 @@ def parse_document(raw_text: str) -> dict:
                 elif seen_guest_bio and line.startswith("# "):
                     in_key_points = False
                     in_body_chapters = True
-            blocks.append(Block(kind, [line], i + 1, i + 1, pending_blanks))
+            blocks.append(Block(kind, [line], i + 1, pending_blanks))
             pending_blanks = 0
             i += 1
             continue
         if is_speaker_tag(line):
-            blocks.append(Block("SPEAKER_TAG", [line], i + 1, i + 1, pending_blanks))
+            blocks.append(Block("SPEAKER_TAG", [line], i + 1, pending_blanks))
             pending_blanks = 0
             i += 1
             continue
@@ -206,7 +193,7 @@ def parse_document(raw_text: str) -> dict:
             while i < n and raw_lines[i].strip() != "" and not re.match(r"^[-*+#]", raw_lines[i]):
                 item_lines.append(raw_lines[i])
                 i += 1
-            blocks.append(Block("BULLET", item_lines, start + 1, i, pending_blanks))
+            blocks.append(Block("BULLET", item_lines, start + 1, pending_blanks))
             pending_blanks = 0
             continue
         if line.lstrip().startswith(">"):
@@ -217,7 +204,7 @@ def parse_document(raw_text: str) -> dict:
                 q_lines.append(raw_lines[i])
                 i += 1
             kind = "BIO_CALLOUT" if (seen_guest_bio and not in_body_chapters) else ("EPIGRAPH" if not in_body_chapters else "SPEECH_PARA")
-            blocks.append(Block(kind, q_lines, start + 1, i, pending_blanks))
+            blocks.append(Block(kind, q_lines, start + 1, pending_blanks))
             pending_blanks = 0
             continue
 
@@ -231,7 +218,7 @@ def parse_document(raw_text: str) -> dict:
             p_lines.append(nxt)
             i += 1
         kind = "SPEECH_PARA" if in_body_chapters else "FRONT_PARA"
-        blocks.append(Block(kind, p_lines, start + 1, i, pending_blanks))
+        blocks.append(Block(kind, p_lines, start + 1, pending_blanks))
         pending_blanks = 0
 
     # 支持多行换行的文末 ⚠️ 说明块
@@ -273,7 +260,7 @@ def parse_document(raw_text: str) -> dict:
                 section = "BIO"
                 continue
             section = "CH"
-            cur_ch = Chapter(h_text, blk.start_line, [])
+            cur_ch = Chapter([])
             chapters.append(cur_ch)
             continue
         if section == "PRE_KP":
@@ -293,8 +280,6 @@ def parse_document(raw_text: str) -> dict:
             cur_ch.blocks.append(blk)
 
     return {
-        "raw_text": raw_text,
-        "eof_blank_lines": eof_blank_lines,
         "max_blanks": max_blanks,
         "blocks": blocks,
         "endnotes": endnote_blocks,
@@ -326,8 +311,8 @@ def check_mode_b(
         err_shell.append("检测到禁用的 H2–H6 子标题（全篇只用单级 '#'）")
     if re.search(r"\[\[[^\[\]\n]+\]\]", norm):
         err_shell.append("检测到 Obsidian 双链 [[ ]]")
-    if re.search(r"(?m)^(?:#\s+|\*\*)?(?:写在最后|本文来源|交接文档)", norm):
-        err_shell.append("检测到已取消的 '写在最后/本文来源/交接文档' 区块")
+    if re.search(r"(?m)^(?:#\s+|\*\*)?(?:写在最后|本文来源)", norm):
+        err_shell.append("检测到禁用的 '写在最后/本文来源' 固定结尾区块")
     if pure_text and re.search(r"(?:🖼️|🎞️|📊|!\[[^\]]*\]\([^)]+\))", norm):
         err_shell.append("纯文字模式下检测到图片占位符或 Markdown 图片")
 

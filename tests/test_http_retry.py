@@ -39,8 +39,8 @@ def test_retries_on_transient():
     resp = http_utils.get("https://example.com", label="t")
     check(resp.status_code == 200 and calls["n"] == 3,
           "429 / 503 会退避重试，直到成功", calls["n"])
-    check(calls["slept"] == sorted(calls["slept"]) and len(calls["slept"]) == 2,
-          "等待时间逐次拉长（指数退避）", calls["slept"])
+    check(len(calls["slept"]) == 2 and calls["slept"][0] < calls["slept"][1],
+          "等待时间逐次严格拉长（指数退避）", calls["slept"])
 
 
 def test_respects_retry_after():
@@ -96,7 +96,6 @@ def test_retries_on_network_exception():
 
 def main():
     print("── HTTP 退避重试 ──")
-    import requests as _real  # noqa: F401
     orig_request, orig_sleep = http_utils.requests.request, http_utils.time.sleep
     try:
         test_retries_on_transient()

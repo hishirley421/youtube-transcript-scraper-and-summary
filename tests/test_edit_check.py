@@ -15,9 +15,6 @@ def _write_fixture(folder: str):
     lines = []
     for m in range(0, 48):
         text = "we kept building and shipping things for customers"
-        if m == 30:
-            # 埋在被删区间前 220 字符之后（第 31 分钟），验证全区间让步语扫描
-            text = "we kept building and shipping things steadily"
         if m == 31:
             text = "That said, I could be wrong about this timeline, though."
         lines.append(f"[{m:02d}:00] {text}")
@@ -53,8 +50,11 @@ def test_gap_scan_and_full_interval_hedge():
                          ("29:00", "33:00", "中段"), ("34:00", "47:40", "片尾")],
               "扫出全部 ≥2 分钟的删除区间，含片尾", ranges)
 
-        check(all(g["excerpt"] for g in gaps[:3]),
-              "每个区间都摘出原字幕")
+        check(all(g["excerpt"] for g in gaps),
+              "每个区间（含片尾）都摘出原字幕")
+        check(gaps[2]["hedge"] is True and not gaps[0]["hedge"],
+              "仅含让步语的区间（29:00–33:00）标为高风险，普通区间不误报",
+              [(ce.fmt(g["start"]), ce.fmt(g["end"]), g["hedge"]) for g in gaps])
 
         # 刻意构造前 400 字符全为填充、第 450 字符才出现让步语的长删段
         long_segs = [

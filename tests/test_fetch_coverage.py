@@ -102,12 +102,15 @@ def test_source_priority():
     check(code == 0 and data["source"] == "youtube-transcript.io" and paid_calls,
           "--prefer-free 免费源残缺 → 回落付费源兜底", data["source"])
 
-    ft.API_AUTH = ""
-    ft.fetch_via_ytapi = _free(FULL, "zh-Hans")
-    code, data, _ = _run([URL, "--prefer-free"])
-    check(code == 0 and data["language"] == "zh-Hans",
-          "无 API key + --prefer-free 仍可跑通并记录语言", data["language"])
-    ft.API_AUTH = "Basic test-token"
+    orig_auth = ft.API_AUTH
+    try:
+        ft.API_AUTH = ""
+        ft.fetch_via_ytapi = _free(FULL, "zh-Hans")
+        code, data, _ = _run([URL, "--prefer-free"])
+        check(code == 0 and data["language"] == "zh-Hans",
+              "无 API key + --prefer-free 仍可跑通并记录语言", data["language"])
+    finally:
+        ft.API_AUTH = orig_auth
 
     ft.fetch_via_ytapi = _free(FULL)
     with tempfile.TemporaryDirectory() as td:
@@ -130,6 +133,7 @@ def main():
         test_coverage_gate()
         test_source_priority()
     finally:
+        paid_calls.clear()
         (ft.API_AUTH, ft.get_video_title, ft.get_video_description,
          ft.get_video_duration, ft.fetch_via_io, ft.fetch_via_ytapi) = orig
 

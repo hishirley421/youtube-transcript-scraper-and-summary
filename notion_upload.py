@@ -42,18 +42,6 @@ DEFAULT_STATUS = "To Do"
 _CATEGORY_MAP = {c.lower(): c for c in VALID_CATEGORIES}
 _STATUS_MAP = {s.lower(): s for s in VALID_STATUSES}
 
-HEADERS = {
-    "Authorization": f"Bearer {NOTION_API_KEY}",
-    "Content-Type": "application/json",
-    "Notion-Version": NOTION_VERSION,
-}
-
-UPLOAD_HEADERS = {
-    "Authorization": f"Bearer {NOTION_API_KEY}",
-    "Content-Type": "application/json",
-    "Notion-Version": NOTION_UPLOAD_VERSION,
-}
-
 
 def _headers() -> dict:
     return {
@@ -406,13 +394,6 @@ def parse_markdown(content: str) -> tuple[str, list]:
                 para_lines.append(lines[i].strip())
             blocks.append(paragraph_block(" ".join(para_lines)))
 
-        if title == "YouTube 视频解读":
-            m = re.search(r"\*\*视频标题\*\*\s*[:：]\s*(.+)", line)
-            if not m:
-                m = re.search(r"\*\*视频标题[：:]\*\*\s*(.+)", line)
-            if m:
-                title = m.group(1).strip()
-
         i += 1
 
     return title, blocks
@@ -725,6 +706,7 @@ def append_blocks(page_id: str, blocks: list) -> None:
 # 原子查重与更新逻辑
 # ───────────────────────────────────────────
 
+# 前四项为现行产物后缀；"深度文章" 仅用于识别历史旧页以兼容去重
 TYPE_NAMES = ("图文精读", "逐字稿", "演讲实录", "观察稿", "深度文章")
 SEPARATORS = (" — ", " - ", "—", "-")
 
@@ -770,14 +752,6 @@ def plan_dedup(youtube_url: str, base_title: str, current_suffix: str) -> tuple[
             )
 
     return final_title, to_archive
-
-
-def resolve_dedup(youtube_url: str, base_title: str, current_suffix: str) -> str:
-    """兼容旧调用签名；主流程应优先使用原子性的 upload_to_notion / plan_dedup。"""
-    title, old_ids = plan_dedup(youtube_url, base_title, current_suffix)
-    for pid in old_ids:
-        archive_page(pid)
-    return title
 
 
 def upload_to_notion(

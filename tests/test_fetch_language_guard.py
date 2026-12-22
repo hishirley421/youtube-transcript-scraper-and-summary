@@ -1,6 +1,4 @@
 """语种校验、非拉丁原生视频兼容、URL/时间戳边界的回归测试。"""
-import importlib
-
 from _bootstrap import check
 
 import fetch_transcript as ft
@@ -108,7 +106,7 @@ def test_fetch_via_io_accepts_clean_english_and_flattens_newlines():
             ]))
 
         ft.http_utils.post = fake_post
-        text, duration, description, lang = ft.fetch_via_io("dummyid")
+        text, duration, _, lang = ft.fetch_via_io("dummyid")
         check(bool(text) and duration == 600 and lang == "en",
               "正常英文轨道抓取成功并返回 language='en'", (bool(text), duration, lang))
         check(all(ln.startswith("[") for ln in text.splitlines()),
@@ -140,7 +138,7 @@ def test_fetch_via_io_prefers_english_tagged_track():
             ]))
 
         ft.http_utils.post = fake_post
-        text, duration, description, lang = ft.fetch_via_io("dummyid")
+        text, _, _, lang = ft.fetch_via_io("dummyid")
         check(bool(text) and "Welcome" in text and lang == "en",
               "多轨道场景下优先选中 en 标注轨道", (lang, text[:50]))
     finally:
@@ -148,7 +146,6 @@ def test_fetch_via_io_prefers_english_tagged_track():
 
 
 def main():
-    importlib.reload(ft)
     test_latin_ratio_unit()
     test_url_and_timestamp_parsing()
     test_fetch_via_io_rejects_mislabeled_track()

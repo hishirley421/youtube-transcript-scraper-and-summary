@@ -17,7 +17,7 @@ cp .env.example .env
 | `NOTION_API_KEY` | Notion Internal Integration Secret (`ntn_...`) | Required for Notion sync |
 | `NOTION_DATABASE_ID` | 32-character ID of the target Notion Database | Required for Notion sync |
 | `YOUTUBE_TRANSCRIPT_API_KEY` | `youtube-transcript.io` token (without `Basic ` prefix) | Optional (`--prefer-free` works without a key) |
-| `EXA_API_KEY` | Exa Search & Fetch API key for primary-source verification | Optional |
+| `EXA_API_KEY` | Exa Search & Fetch API key (used only by external Exa MCP/agent tools, not read by local Python scripts) | Optional |
 
 ---
 

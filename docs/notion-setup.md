@@ -17,7 +17,7 @@ cp .env.example .env
 | `NOTION_API_KEY` | Notion Internal Integration Secret（`ntn_...`） | 同步 Notion 时必填 |
 | `NOTION_DATABASE_ID` | 目标 Notion 数据库的 32 位 ID（从数据库页面 URL 复制） | 同步 Notion 时必填 |
 | `YOUTUBE_TRANSCRIPT_API_KEY` | `youtube-transcript.io` Token（不含 `Basic ` 前缀） | 可选（加 `--prefer-free` 可纯免费抓取） |
-| `EXA_API_KEY` | Exa 搜索与原文抓取 API Key，用于外文专名与一手信源核实 | 可选 |
+| `EXA_API_KEY` | Exa 搜索与原文抓取 API Key（仅外部 Exa MCP / Agent 检索使用，本地 Python 脚本不读取） | 可选 |
 
 ---
 

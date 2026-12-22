@@ -12,9 +12,6 @@ logs/fetch_errors.md
 
 # 本地工具状态 / 临时工作文件（勿提交）
 .claude/
-err.log
-transcript_temp.json
-talk_transcript.json
 transcript_*.json
 # 待用字幕：进 transcripts_pending/ 后会按视频原标题重命名，
 # 不再匹配上面的 transcript_*.json，必须单独忽略整个目录

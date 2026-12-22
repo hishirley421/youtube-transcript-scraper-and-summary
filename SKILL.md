@@ -50,11 +50,11 @@ description: >-
 ## 前置检查
 
 在执行上传或付费抓取前，确认项目根目录下存在 `.env` 文件（参考 `.env.example`）：
-- `NOTION_API_KEY`、`NOTION_DATABASE_ID`：同步 Notion 时必填（目标数据库须包含 README 中列出的基础属性列）。
+- `NOTION_API_KEY`、`NOTION_DATABASE_ID`：同步 Notion 时必填（目标数据库须包含 `docs/notion-setup.md` 中列出的 6 个属性列）。
 - `YOUTUBE_TRANSCRIPT_API_KEY`：可选（使用 `--prefer-free` 时优先通过免费源 `youtube-transcript-api` 直连抓取，无需配置）。
-- `EXA_API_KEY`：可选，用于专名核查与一手信源检索。
+- `EXA_API_KEY`：可选，仅在使用外部 Exa MCP / 检索工具核查专名与一手信源时生效（本地 Python 脚本不读取）。
 
-如缺少必填配置，提示用户参考 `.env.example` 与 `README.md` 完成配置。
+如缺少必填配置，提示用户参考 `.env.example` 与 `docs/notion-setup.md` 完成配置。
 
 ---
 
@@ -160,7 +160,7 @@ python3 -B fetch_transcript.py "<用户提供的URL>" --output transcript_temp.j
      - 模式 B（单人演讲）：`<中文发布标题> - 演讲实录.md`
      - 模式 C：`<中文发布标题> - 观察稿.md`
 3. 将 `transcript_temp.json` 移入该目录并重命名为 `transcript.json`（多来源稿命名为 `transcript_<来源>.json`）。
-4. 定稿后目录只保留成品 `.md` 与 `transcript.json`，清理带时间戳工作稿与 Council 过程报告。
+4. 定稿后目录只保留成品 `.md` 与 `transcript.json`，清理带时间戳工作稿、Council 过程报告及 `_final_review/` 目录。
 
 **输出信号：**
 - ✅ 成功：`✅ Step 3 完成 | 已归档（成品 + transcript.json）至：output/{标题}/`。

@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """统一的 HTTP 退避重试，供 fetch_transcript / notion_upload / notion_read 共用。
 
 重试策略（只在重试有意义时重试，绝不对客户端错误或编程错误空转）：
@@ -64,22 +63,21 @@ def request_with_retry(
     注意：HTTP 错误码不抛异常，原样返回 Response，由调用方按自身语义处理。
     """
     tag = f"[{label}] " if label else ""
-    last_exc: typing.Optional[Exception] = None
+    max_retries = max(0, int(retries))
 
-    for attempt in range(retries + 1):
+    for attempt in range(max_retries + 1):
         try:
             resp = requests.request(method, url, timeout=timeout, **kwargs)
         except (requests.RequestException, OSError) as e:
-            last_exc = e
-            if attempt == retries:
+            if attempt == max_retries:
                 raise
             wait = backoff * (2 ** attempt)
             print(f"{tag}网络异常（{type(e).__name__}: {e}），{wait:.0f}s 后重试 "
-                  f"（第 {attempt + 1}/{retries} 次）", file=sys.stderr)
+                  f"（第 {attempt + 1}/{max_retries} 次）", file=sys.stderr)
             time.sleep(wait)
             continue
 
-        if resp.status_code not in RETRY_STATUS or attempt == retries:
+        if resp.status_code not in RETRY_STATUS or attempt == max_retries:
             return resp
 
         wait = backoff * (2 ** attempt)
@@ -87,12 +85,10 @@ def request_with_retry(
         if retry_after is not None:
             wait = min(max(wait, retry_after), MAX_RETRY_AFTER)
         print(f"{tag}HTTP {resp.status_code}，{wait:.0f}s 后重试 "
-              f"（第 {attempt + 1}/{retries} 次）", file=sys.stderr)
+              f"（第 {attempt + 1}/{max_retries} 次）", file=sys.stderr)
         time.sleep(wait)
 
-    if last_exc:
-        raise last_exc
-    return resp
+    raise RuntimeError("unreachable")
 
 
 def get(url: str, **kwargs) -> requests.Response:
