@@ -21,7 +21,7 @@
 ### 1. 安装依赖
 
 ```bash
-git clone https://github.com/shirleyisdoingrightthings/youtube-transcript-scraper-and-summary.git
+git clone https://github.com/hishirley421/youtube-transcript-scraper-and-summary.git
 cd youtube-transcript-scraper-and-summary
 python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
